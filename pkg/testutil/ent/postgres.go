@@ -11,7 +11,7 @@ import (
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
-	"github.com/huynhanx03/go-common/pkg/testutil/containers"
+	"github.com/huynhanx03/go-common/pkg/testutil/postgres"
 	_ "github.com/lib/pq"
 )
 
@@ -22,7 +22,7 @@ const postgresConnectionTimeout = 10 * time.Second
 func OpenPostgres(t testing.TB) (*sql.DB, dialect.Driver) {
 	t.Helper()
 
-	db, err := sql.Open("postgres", containers.StartPostgres(t))
+	db, err := sql.Open("postgres", postgres.StartForTest(t))
 	if err != nil {
 		t.Fatalf("open test PostgreSQL: %v", err)
 	}
