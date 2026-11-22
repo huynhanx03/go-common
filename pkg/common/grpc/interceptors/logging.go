@@ -70,7 +70,7 @@ func logRPC(
 	fields := []zap.Field{
 		zap.String("method", method),
 		zap.String("code", code.String()),
-		zap.Duration("duration", duration),
+		logger.DurationMS(duration),
 		zap.Bool("stream", stream),
 	}
 	switch code {

@@ -6,22 +6,31 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
 var reservedFieldKeys = map[string]struct{}{
-	fieldTimestamp:   {},
-	fieldLevel:       {},
-	fieldService:     {},
-	fieldVersion:     {},
-	fieldEnvironment: {},
-	fieldComponent:   {},
-	fieldMessage:     {},
-	fieldRequestID:   {},
-	fieldCorrelation: {},
-	fieldTraceID:     {},
-	fieldSpanID:      {},
+	fieldTimestamp:        {},
+	fieldLevel:            {},
+	fieldService:          {},
+	fieldServiceNamespace: {},
+	fieldVersion:          {},
+	fieldEnvironment:      {},
+	fieldProcessRole:      {},
+	fieldComponent:        {},
+	fieldLogger:           {},
+	fieldMessage:          {},
+	fieldOTelContext:      {},
+	fieldRequestID:        {},
+	fieldCorrelation:      {},
+	fieldTraceID:          {},
+	fieldSpanID:           {},
+	fieldCodeFile:         {},
+	fieldCodeLine:         {},
+	fieldCodeFunction:     {},
+	fieldStacktrace:       {},
 }
 
 // sensitiveFieldKeys are values that must never become ambient context. A
@@ -64,6 +73,7 @@ var sensitiveFieldKeys = map[string]struct{}{
 }
 
 type fieldsContextKey struct{}
+type componentContextKey struct{}
 
 // Field is a vendor-neutral structured logging field suitable for storage in
 // context. It is converted to a Zap field only at the logger boundary.
@@ -89,10 +99,27 @@ func InheritContext(destination, source context.Context) context.Context {
 		return destination
 	}
 	fields, _ := source.Value(fieldsContextKey{}).([]Field)
-	if len(fields) == 0 {
-		return destination
+	if len(fields) > 0 {
+		destination = WithFields(destination, fields...)
 	}
-	return WithFields(destination, fields...)
+	if component, _ := source.Value(componentContextKey{}).(string); component != "" {
+		destination = WithComponent(destination, component)
+	}
+	return destination
+}
+
+// WithComponent attaches a bounded business-domain label to log records and
+// the active span. Use code-owned values such as "identity" or "submission".
+func WithComponent(ctx context.Context, component string) context.Context {
+	ctx = nonNilContext(ctx)
+	if !validComponent(component) {
+		return ctx
+	}
+	span := trace.SpanFromContext(ctx)
+	if span.IsRecording() {
+		span.SetAttributes(attribute.String(fieldComponent, component))
+	}
+	return context.WithValue(ctx, componentContextKey{}, component)
 }
 
 // WithFields stores a bounded immutable copy of valid fields in ctx. Reserved,
@@ -126,16 +153,19 @@ func WithFields(ctx context.Context, fields ...Field) context.Context {
 	return context.WithValue(ctx, fieldsContextKey{}, accepted)
 }
 
-func contextLogFields(ctx context.Context) []zap.Field {
+func contextLogFields(ctx context.Context, includeTraceIdentity bool) []zap.Field {
 	fields, _ := ctx.Value(fieldsContextKey{}).([]Field)
 	zapFields := make([]zap.Field, 0, len(fields)+4)
+	if component, _ := ctx.Value(componentContextKey{}).(string); component != "" {
+		zapFields = append(zapFields, zap.String(fieldComponent, component))
+	}
 	if id := RequestID(ctx); id != "" {
 		zapFields = append(zapFields, zap.String(fieldRequestID, id))
 	}
 	if id := CorrelationID(ctx); id != "" {
 		zapFields = append(zapFields, zap.String(fieldCorrelation, id))
 	}
-	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
+	if span := trace.SpanContextFromContext(ctx); includeTraceIdentity && span.IsValid() {
 		zapFields = append(zapFields,
 			zap.String(fieldTraceID, span.TraceID().String()),
 			zap.String(fieldSpanID, span.SpanID().String()),
@@ -147,6 +177,23 @@ func contextLogFields(ctx context.Context) []zap.Field {
 		}
 	}
 	return zapFields
+}
+
+func validComponent(component string) bool {
+	if !validLoggerText(component, maximumComponentNameBytes, false) {
+		return false
+	}
+	for index := range len(component) {
+		character := component[index]
+		if (character >= 'a' && character <= 'z') ||
+			(character >= 'A' && character <= 'Z') ||
+			(character >= '0' && character <= '9') ||
+			character == '_' || character == '-' || character == '.' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func validField(field Field) bool {

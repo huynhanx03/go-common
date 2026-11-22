@@ -5,6 +5,8 @@ import "time"
 const (
 	// MaxKeyBytes is the maximum accepted cache-key size in bytes.
 	MaxKeyBytes            = 1024
+	cacheFetchSpanName     = "cache.fetch"
+	cacheKeyAttribute      = "cache.key"
 	xfetchBeta             = 1.0
 	maxConcurrentRefreshes = 128
 	cacheTTLJitterFraction = 0.1

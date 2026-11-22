@@ -11,9 +11,12 @@ import (
 )
 
 func serviceFields(config LoggerConfig) []zap.Field {
-	fields := make([]zap.Field, 0, 3)
+	fields := make([]zap.Field, 0, 5)
 	if config.Service != "" {
 		fields = append(fields, zap.String(fieldService, config.Service))
+	}
+	if config.ServiceNamespace != "" {
+		fields = append(fields, zap.String(fieldServiceNamespace, config.ServiceNamespace))
 	}
 	if config.Env != "" {
 		fields = append(fields, zap.String(fieldEnvironment, string(config.Env)))
@@ -21,12 +24,15 @@ func serviceFields(config LoggerConfig) []zap.Field {
 	if config.Version != "" {
 		fields = append(fields, zap.String(fieldVersion, config.Version))
 	}
+	if config.ProcessRole != "" {
+		fields = append(fields, zap.String(fieldProcessRole, config.ProcessRole))
+	}
 	return fields
 }
 
 func fileEncoderConfig() zapcore.EncoderConfig {
 	config := zap.NewProductionEncoderConfig()
-	config.TimeKey, config.MessageKey, config.NameKey = fieldTimestamp, fieldMessage, fieldComponent
+	config.TimeKey, config.LevelKey, config.MessageKey, config.NameKey = fieldTimestamp, fieldLevel, fieldMessage, fieldLogger
 	config.EncodeTime = zapcore.ISO8601TimeEncoder
 	config.EncodeLevel = zapcore.CapitalLevelEncoder
 	return config
@@ -34,7 +40,7 @@ func fileEncoderConfig() zapcore.EncoderConfig {
 
 func consoleEncoderConfig() zapcore.EncoderConfig {
 	config := zap.NewDevelopmentEncoderConfig()
-	config.TimeKey, config.MessageKey, config.NameKey = fieldTimestamp, fieldMessage, fieldComponent
+	config.TimeKey, config.LevelKey, config.MessageKey, config.NameKey = fieldTimestamp, fieldLevel, fieldMessage, fieldLogger
 	config.EncodeTime = zapcore.ISO8601TimeEncoder
 	config.EncodeLevel = zapcore.CapitalColorLevelEncoder
 	return config

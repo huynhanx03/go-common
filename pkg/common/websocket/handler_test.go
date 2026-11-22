@@ -70,6 +70,17 @@ func TestHandlerContextCarriesRequestAndHandlerFields(t *testing.T) {
 			t.Fatalf("%s = %v, want %v", key, fields[key], want)
 		}
 	}
+	completed := logs.FilterMessage("websocket handler completed").All()
+	if len(completed) != 1 {
+		t.Fatalf("completed handler logs = %d, want 1", len(completed))
+	}
+	completionFields := completed[0].ContextMap()
+	if duration, ok := completionFields["duration_ms"].(float64); !ok || duration < 0 {
+		t.Fatalf("duration_ms = %#v, want nonnegative numeric milliseconds", completionFields["duration_ms"])
+	}
+	if _, exists := completionFields["duration"]; exists {
+		t.Fatal("legacy duration field is present")
+	}
 }
 
 func handlerUnitHub(

@@ -2,6 +2,7 @@ package logger
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -11,6 +12,9 @@ import (
 )
 
 func (config LoggerConfig) withDefaults() LoggerConfig {
+	if config.Output == "" {
+		config.Output = OutputStdout
+	}
 	if config.Mode == "" {
 		config.Mode = settings.EnvDev
 	}
@@ -41,6 +45,11 @@ func (config LoggerConfig) withDefaults() LoggerConfig {
 
 func validateConfig(config LoggerConfig) error {
 	switch {
+	case config.Output != OutputStdout && config.Output != OutputOTLP:
+		return ErrInvalidConfig
+	case config.Output == OutputOTLP &&
+		(config.Filename != "" || !validOTLPEndpoint(config.OTLPEndpoint)):
+		return ErrInvalidConfig
 	case config.MaxSize < 0 || config.MaxSize > maxRotationSizeMegabytes:
 		return invalidConfig("max size is outside the supported range")
 	case config.MaxBackups < 0 || config.MaxBackups > maxRotationBackups:
@@ -55,6 +64,10 @@ func validateConfig(config LoggerConfig) error {
 		return invalidConfig("invalid level")
 	case !validLoggerText(config.Service, maxLoggerMetadataBytes, true):
 		return invalidConfig("invalid service metadata")
+	case !validLoggerText(config.ServiceNamespace, maxLoggerMetadataBytes, true):
+		return invalidConfig("invalid service namespace")
+	case !validLoggerText(config.ProcessRole, maxLoggerMetadataBytes, true):
+		return invalidConfig("invalid process role")
 	case !validLoggerText(string(config.Env), maxLoggerMetadataBytes, true):
 		return invalidConfig("invalid environment metadata")
 	case !validLoggerText(config.Version, maxLoggerVersionBytes, true):
@@ -64,6 +77,14 @@ func validateConfig(config LoggerConfig) error {
 	default:
 		return nil
 	}
+}
+
+func validOTLPEndpoint(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil &&
+		(parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		parsed.Host != "" && parsed.User == nil &&
+		parsed.RawQuery == "" && parsed.Fragment == ""
 }
 
 func invalidConfig(reason string) error { return fmt.Errorf("%w: %s", ErrInvalidConfig, reason) }

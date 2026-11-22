@@ -42,7 +42,7 @@ func RequestLogger(base *logger.Logger) gin.HandlerFunc {
 			zap.String("method", c.Request.Method),
 			zap.String("path", path),
 			zap.Int("status", status),
-			zap.Duration("latency", latency),
+			logger.DurationMS(latency),
 			zap.String("ip", c.ClientIP()),
 		}
 

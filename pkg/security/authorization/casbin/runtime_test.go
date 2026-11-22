@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/huynhanx03/go-common/pkg/security/authentication"
 	"github.com/huynhanx03/go-common/pkg/security/authorization"
 	authcasbin "github.com/huynhanx03/go-common/pkg/security/authorization/casbin"
@@ -66,6 +69,30 @@ func TestRuntimeFailsClosedAndUsesClosedReasons(t *testing.T) {
 		malformed.Reason != authorization.ReasonInvalidRequest {
 		t.Fatalf("Authorize(malformed) = %#v, %v", malformed, err)
 	}
+}
+
+func TestRuntimeTraceIdentifiesCasbinEvaluation(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	ctx, span := provider.Tracer("test").Start(context.Background(), "authorization.check")
+	runtime := newRuntime(t, snapshot(1, "read"))
+	decision, err := runtime.Authorize(ctx, request(fixedNow(), "read"))
+	span.End()
+	if err != nil || !decision.Allowed {
+		t.Fatalf("Authorize() = %+v, %v", decision, err)
+	}
+
+	for _, recorded := range exporter.GetSpans() {
+		if recorded.Name != "authorization.check" {
+			continue
+		}
+		for _, field := range recorded.Attributes {
+			if string(field.Key) == "authorization.engine" && field.Value.AsString() == "casbin" {
+				return
+			}
+		}
+	}
+	t.Fatalf("trace did not identify Casbin evaluation: %+v", exporter.GetSpans())
 }
 
 func TestPrepareDoesNotMutateAndPublishIsAtomic(t *testing.T) {

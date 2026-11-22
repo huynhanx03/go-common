@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -332,4 +335,114 @@ func TestLoadDoesNotCacheAfterContextCancellation(t *testing.T) {
 	if len(l1.values) != 0 {
 		t.Fatalf("canceled load cached: %v", l1.values)
 	}
+}
+
+func TestFetchTraceShowsL1MissAndHit(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previousProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+		otel.SetTracerProvider(previousProvider)
+	})
+
+	cache := newTestCache(t, newMemoryL1(), nil)
+	defer cache.Close()
+	loads := 0
+	loader := func(context.Context) (int, error) {
+		loads++
+		return 42, nil
+	}
+	for range 2 {
+		if value, err := Fetch[int](context.Background(), cache, "example-key", time.Minute, loader); err != nil || value != 42 {
+			t.Fatalf("Fetch = %d, %v", value, err)
+		}
+	}
+	if loads != 1 {
+		t.Fatalf("loader calls = %d, want 1", loads)
+	}
+
+	spans := exporter.GetSpans()
+	var fetchSpans []tracetest.SpanStub
+	for _, span := range spans {
+		if span.Name == cacheFetchSpanName {
+			fetchSpans = append(fetchSpans, span)
+		}
+	}
+	if len(fetchSpans) != 2 {
+		t.Fatalf("cache.fetch spans = %d, want 2; spans=%+v", len(fetchSpans), spans)
+	}
+	stringAttribute := func(span tracetest.SpanStub, key string) string {
+		for _, field := range span.Attributes {
+			if string(field.Key) == key {
+				return field.Value.AsString()
+			}
+		}
+		return ""
+	}
+	if got := stringAttribute(fetchSpans[0], "cache.result"); got != "miss" {
+		t.Errorf("cold cache result = %q, want miss", got)
+	}
+	if got := stringAttribute(fetchSpans[0], "cache.key"); got != "example-key" {
+		t.Errorf("cache key = %q, want example-key", got)
+	}
+	if got := stringAttribute(fetchSpans[0], "cache.l1.result"); got != "miss" {
+		t.Errorf("cold L1 result = %q, want miss", got)
+	}
+	if got := stringAttribute(fetchSpans[0], "cache.l2.result"); got != "disabled" {
+		t.Errorf("cold L2 result = %q, want disabled", got)
+	}
+	if got := stringAttribute(fetchSpans[1], "cache.result"); got != "hit" {
+		t.Errorf("warm cache result = %q, want hit", got)
+	}
+	if got := stringAttribute(fetchSpans[1], "cache.hit_tier"); got != "L1" {
+		t.Errorf("warm cache hit tier = %q, want L1", got)
+	}
+	for _, field := range fetchSpans[0].Attributes {
+		if string(field.Key) == "cache.loader.executed" && field.Value.AsBool() {
+			return
+		}
+	}
+	t.Error("cold cache miss did not report that the loader ran")
+}
+
+func TestFetchTraceShowsL2Promotion(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previousProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+		otel.SetTracerProvider(previousProvider)
+	})
+
+	l1, l2 := newMemoryL1(), newMemoryL2()
+	encoded, err := encodeEntry(newEntry(42, time.Minute, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2.versions["example-key"] = "v1"
+	l2.values["example-key"] = encoded
+	cache := newTestCache(t, l1, l2)
+	defer cache.Close()
+	if value, err := Fetch[int](context.Background(), cache, "example-key", time.Minute, func(context.Context) (int, error) {
+		t.Fatal("loader ran for an L2 hit")
+		return 0, nil
+	}); err != nil || value != 42 {
+		t.Fatalf("Fetch = %d, %v", value, err)
+	}
+
+	spans := exporter.GetSpans()
+	for _, span := range spans {
+		if span.Name != "cache.fetch" {
+			continue
+		}
+		for _, field := range span.Attributes {
+			if string(field.Key) == "cache.hit_tier" && field.Value.AsString() == "L2" {
+				return
+			}
+		}
+	}
+	t.Fatalf("no cache.fetch span reports an L2 hit: %+v", spans)
 }

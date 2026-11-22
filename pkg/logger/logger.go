@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"syscall"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -22,8 +23,14 @@ func (log *Logger) With(fields ...zap.Field) *Logger {
 	return &result
 }
 
-func contextualFields(ctx context.Context, fields []zap.Field) []zap.Field {
-	return append(contextLogFields(nonNilContext(ctx)), fields...)
+// DurationMS creates a numeric duration_ms field with fractional millisecond
+// precision.
+func DurationMS(duration time.Duration) zap.Field {
+	return zap.Float64(fieldDurationMS, float64(duration)/float64(time.Millisecond))
+}
+
+func contextualFields(ctx context.Context, fields []zap.Field, includeTraceIdentity bool) []zap.Field {
+	return append(contextLogFields(nonNilContext(ctx), includeTraceIdentity), fields...)
 }
 
 func (log *Logger) Debug(ctx context.Context, message string, fields ...zap.Field) {
@@ -53,11 +60,26 @@ func (log *Logger) write(ctx context.Context, level zapcore.Level, message strin
 	if entry == nil {
 		return
 	}
-	entry.Write(contextualFields(ctx, fields)...)
+	ctx = nonNilContext(ctx)
+	contextFields := contextualFields(ctx, fields, log.output == OutputStdout)
+	contextFields = append(contextFields, callerFields(log.callerSkip)...)
+	if log.output == OutputOTLP {
+		contextFields = append(contextFields, zap.Any(fieldOTelContext, ctx))
+	}
+	entry.Write(contextFields...)
 }
 
-// Core returns the underlying Zap core for compatibility with existing users.
-func (log *Logger) Core() zapcore.Core { return log.base.Core() }
+// Core returns the Zap core with source fields for compatibility integrations.
+func (log *Logger) Core() zapcore.Core {
+	core := log.base.Core()
+	if _, wrapped := core.(sourceCore); wrapped {
+		return core
+	}
+	return sourceCore{Core: core}
+}
+
+// Enabled reports whether the current core accepts the given level.
+func (log *Logger) Enabled(level zapcore.Level) bool { return log.base.Core().Enabled(level) }
 
 func (log *Logger) Sync() error {
 	if log == nil || log.base == nil {
@@ -65,9 +87,9 @@ func (log *Logger) Sync() error {
 	}
 	err := log.base.Sync()
 	if err != nil && isStdoutSyncErr(err) {
-		return nil
+		err = nil
 	}
-	return err
+	return errors.Join(err, log.lifecycle.close())
 }
 
 func isStdoutSyncErr(err error) bool {

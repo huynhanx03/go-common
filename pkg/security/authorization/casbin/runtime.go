@@ -7,6 +7,8 @@ import (
 
 	casbinlib "github.com/casbin/casbin/v3"
 	"github.com/huynhanx03/go-common/pkg/security/authorization"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type liveSnapshot struct {
@@ -111,6 +113,9 @@ func (r *Runtime) authorize(
 	request authorization.Request,
 	subjectOverride string,
 ) (authorization.Decision, error) {
+	if span := trace.SpanFromContext(ctx); span.IsRecording() {
+		span.SetAttributes(attribute.String("authorization.engine", "casbin"))
+	}
 	live := r.current()
 	revision := int64(0)
 	if live != nil {

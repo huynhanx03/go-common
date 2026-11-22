@@ -21,12 +21,17 @@ func (l *Logger) Event(
 	if entry == nil {
 		return
 	}
-	fields := contextualFields(ctx, nil)
+	ctx = nonNilContext(ctx)
+	fields := contextualFields(ctx, nil, l.output == OutputStdout)
+	fields = append(fields, callerFields(l.callerSkip)...)
 	if durationMS != nil {
 		fields = append(fields, zap.Int64(fieldDurationMS, *durationMS))
 	}
 	if len(metadata) != 0 {
 		fields = append(fields, zap.Dict(fieldMetadata, metadata...))
+	}
+	if l.output == OutputOTLP {
+		fields = append(fields, zap.Any(fieldOTelContext, ctx))
 	}
 	entry.Write(fields...)
 }

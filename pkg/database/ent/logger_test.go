@@ -53,7 +53,7 @@ func TestWrapLoggingSlowQuery(t *testing.T) {
 	if err := drv.Query(ctx, "SELECT 1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := logs.FilterMessage("slow query").Len(); got != 1 {
+	if got := logs.FilterMessage("slow ent database query").Len(); got != 1 {
 		t.Fatalf("slow query logs = %d, want 1", got)
 	}
 }
@@ -74,7 +74,7 @@ func TestWrapLoggingErrorDoesNotExposeStatementArgumentsOrErrorText(t *testing.T
 	); err == nil {
 		t.Fatal("driver error must propagate")
 	}
-	entries := logs.FilterMessage("query failed").All()
+	entries := logs.FilterMessage("ent database query failed").All()
 	if len(entries) != 1 {
 		t.Fatalf("error logs = %d, want 1", len(entries))
 	}
@@ -108,14 +108,21 @@ func TestWrapLoggingDebugUsesStableSafeStatementIdentity(t *testing.T) {
 	if err := drv.Query(ctx, query, []any{"argument-secret"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	entries := logs.FilterMessage("query").All()
+	entries := logs.FilterMessage("ent database query").All()
 	if len(entries) != 1 || entries[0].Level != zapcore.DebugLevel {
 		t.Fatalf("want exactly one Debug entry, got %+v", entries)
 	}
 	fields := entries[0].ContextMap()
 	if fields["operation"] != "SELECT" ||
+		fields["sql_template"] != "SELECT * FROM credentials WHERE password = ?" ||
 		fields["query_hash"] != "a8d8b46e2606486f57d73a3019542ec5cef7933e3069361739f600898cc864dd" {
 		t.Fatalf("safe statement identity = %+v", fields)
+	}
+	if duration, ok := fields["duration_ms"].(float64); !ok || duration < 0 {
+		t.Fatalf("duration_ms = %#v, want nonnegative numeric milliseconds", fields["duration_ms"])
+	}
+	if _, exists := fields["took"]; exists {
+		t.Fatal("legacy took field is present")
 	}
 	if _, exists := fields["query"]; exists {
 		t.Fatal("raw query text was logged")

@@ -6,6 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/huynhanx03/go-common/pkg/security"
 	"github.com/huynhanx03/go-common/pkg/security/authentication"
 	"github.com/huynhanx03/go-common/pkg/security/authorization"
@@ -274,4 +278,90 @@ func (v valueVerifier) Verify(context.Context, string, authentication.TokenPurpo
 func testPrincipal() (time.Time, authentication.Principal) {
 	now := time.Now().UTC()
 	return now, authentication.Principal{Authenticated: true, Subject: "user:42", AuthenticatedUntil: now.Add(time.Hour)}
+}
+
+func TestCheckerTraceCorrelatesAuthenticationAndAuthorization(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previousProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+		otel.SetTracerProvider(previousProvider)
+	})
+
+	now, principal := testPrincipal()
+	checker := security.NewChecker(security.Config{
+		Clock: func() time.Time { return now },
+		Verifier: verifierFunc(func(context.Context, string, authentication.TokenPurpose) (authentication.Principal, error) {
+			return principal, nil
+		}),
+		Authorizer: authorizerFunc(func(context.Context, authorization.Request) (authorization.Decision, error) {
+			return authorization.Decision{Allowed: true, Reason: authorization.ReasonAllowed, Revision: 17}, nil
+		}),
+	})
+	_, err := checker.Check(context.Background(), security.Request{
+		Token: "private-token-value", Purpose: authentication.PurposeAccess,
+		Permissions: []security.Permission{{
+			Scope:    authorization.Scope{Type: "tenant", ID: "private-tenant-id"},
+			Resource: "ranks", ResourceID: "private-rank-id", Action: "read",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+
+	spans := exporter.GetSpans()
+	var authenticationSpan, authorizationSpan *tracetest.SpanStub
+	for index := range spans {
+		switch spans[index].Name {
+		case "security.authenticate":
+			authenticationSpan = &spans[index]
+		case "security.authorize":
+			authorizationSpan = &spans[index]
+		}
+	}
+	if authenticationSpan == nil || authorizationSpan == nil {
+		t.Fatalf("trace missing auth spans: %+v", spans)
+	}
+	if got := spanStringAttribute(*authenticationSpan, "authentication.result"); got != "authenticated" {
+		t.Errorf("authentication result = %q", got)
+	}
+	if got := spanStringAttribute(*authorizationSpan, "authorization.decision"); got != "allowed" {
+		t.Errorf("authorization decision = %q", got)
+	}
+	if got := spanStringAttribute(*authorizationSpan, "authorization.resource"); got != "ranks" {
+		t.Errorf("authorization resource = %q", got)
+	}
+	if got := spanStringAttribute(*authorizationSpan, "authorization.action"); got != "read" {
+		t.Errorf("authorization action = %q", got)
+	}
+	if got := spanInt64Attribute(*authorizationSpan, "authorization.revision"); got != 17 {
+		t.Errorf("authorization revision = %d", got)
+	}
+	for _, span := range spans {
+		for _, field := range span.Attributes {
+			if value := field.Value.AsString(); value == "private-token-value" || value == "private-tenant-id" || value == "private-rank-id" || value == principal.Subject {
+				t.Errorf("trace leaked sensitive identity or object data in %s: %s", span.Name, field.Key)
+			}
+		}
+	}
+}
+
+func spanStringAttribute(span tracetest.SpanStub, key string) string {
+	for _, field := range span.Attributes {
+		if string(field.Key) == key {
+			return field.Value.AsString()
+		}
+	}
+	return ""
+}
+
+func spanInt64Attribute(span tracetest.SpanStub, key string) int64 {
+	for _, field := range span.Attributes {
+		if string(field.Key) == key {
+			return field.Value.AsInt64()
+		}
+	}
+	return 0
 }

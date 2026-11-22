@@ -1,20 +1,39 @@
 package logger
 
+import "time"
+
 const (
-	fieldTimestamp      = "timestamp"
-	fieldLevel          = "level"
-	fieldService        = "service"
-	fieldVersion        = "version"
-	fieldEnvironment    = "environment"
-	fieldComponent      = "component"
-	fieldMessage        = "message"
-	fieldRequestID      = "request_id"
-	fieldCorrelation    = "correlation_id"
-	fieldTraceID        = "trace_id"
-	fieldSpanID         = "span_id"
-	fieldDurationMS     = "duration_ms"
-	fieldMetadata       = "metadata"
-	responseUnavailable = "logger unavailable"
+	fieldTimestamp        = "timestamp"
+	fieldLevel            = "severity"
+	fieldService          = "service.name"
+	fieldServiceNamespace = "service.namespace"
+	fieldVersion          = "service.version"
+	fieldEnvironment      = "deployment.environment.name"
+	fieldProcessRole      = "process.role"
+	fieldComponent        = "component"
+	fieldLogger           = "logger"
+	fieldMessage          = "message"
+	fieldRequestID        = "request_id"
+	fieldCorrelation      = "correlation_id"
+	fieldTraceID          = "trace_id"
+	fieldSpanID           = "span_id"
+	fieldCodeFile         = "code_file"
+	fieldCodeLine         = "code_line"
+	fieldCodeFunction     = "code_function"
+	fieldStacktrace       = "stacktrace"
+	fieldDurationMS       = "duration_ms"
+	fieldMetadata         = "metadata"
+	fieldOTelContext      = "context"
+	responseUnavailable   = "logger unavailable"
+
+	defaultOutput              = "stdout"
+	defaultOTLPQueueSize       = 1024
+	defaultOTLPBatchSize       = 256
+	defaultOTLPExportInterval  = time.Second
+	defaultOTLPExportTimeout   = 10 * time.Second
+	defaultOTLPShutdownTimeout = 5 * time.Second
+	maximumComponentNameBytes  = 128
+	loggerInstrumentationScope = "github.com/huynhanx03/go-common/pkg/logger"
 
 	defaultDevelopmentLevel   = "debug"
 	defaultProductionLevel    = "info"

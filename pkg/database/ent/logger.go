@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/huynhanx03/go-common/pkg/logger"
 )
@@ -20,9 +22,13 @@ import (
 // threshold.
 const DefaultSlowThreshold = 200 * time.Millisecond
 
-// StatementClass is a deliberately small, transport-safe classification. It
-// lets applications observe database latency without receiving statement text,
-// arguments, table names, or any other unbounded/sensitive metadata.
+const (
+	entDatabaseQueryMessage       = "ent database query"
+	slowEntDatabaseQueryMessage   = "slow ent database query"
+	failedEntDatabaseQueryMessage = "ent database query failed"
+)
+
+// StatementClass is a deliberately small classification for database latency.
 type StatementClass string
 
 const (
@@ -32,13 +38,14 @@ const (
 	StatementClassOther       StatementClass = "other"
 )
 
-// StatementObservation describes one completed driver call. Err is provided
-// for outcome classification only; observers must never render its text into
-// metrics or logs.
+// StatementObservation describes one completed driver call. SQLTemplate and
+// SQLState are populated only when ctx has an active recording span.
 type StatementObservation struct {
-	Class    StatementClass
-	Duration time.Duration
-	Err      error
+	Class       StatementClass
+	Duration    time.Duration
+	Err         error
+	SQLTemplate string
+	SQLState    string
 }
 
 // StatementObserver receives bounded statement metadata after the underlying
@@ -47,16 +54,15 @@ type StatementObservation struct {
 type StatementObserver func(context.Context, StatementObservation)
 
 // WrapLogging decorates a driver so every statement is timed and logged
-// with request and trace identity from ctx:
+// with request, trace, and call-site identity from ctx:
 //
 //   - failed statements → Error
 //   - statements slower than slowThreshold (0 = 200ms default) → Warn
 //   - everything → Debug
 //
-// Every entry carries only the SQL operation and a stable SHA-256 statement
-// identity. Raw SQL, arguments, and database error text are deliberately never
-// logged: any of them may contain credentials, personal data, source code, or
-// opaque payloads even in development.
+// Entries keep the message concise and include a SQL template field with
+// string and numeric literals removed.
+// Bound argument values and database error text are never logged.
 //
 //	drv, _ := ent.NewDriver(cfg)
 //	client := gen.NewClient(gen.Driver(ent.WrapLogging(log, drv, 0)))
@@ -98,9 +104,7 @@ func (d *logDriver) Exec(ctx context.Context, query string, args, v any) error {
 	err := d.Driver.Exec(ctx, query, args, v)
 	took := d.now().Sub(start)
 	logQuery(d.logger, ctx, d.slow, query, args, took, err)
-	notifyObserver(ctx, d.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, d.observer, statementClass(query), query, took, err)
 	return err
 }
 
@@ -109,9 +113,7 @@ func (d *logDriver) Query(ctx context.Context, query string, args, v any) error 
 	err := d.Driver.Query(ctx, query, args, v)
 	took := d.now().Sub(start)
 	logQuery(d.logger, ctx, d.slow, query, args, took, err)
-	notifyObserver(ctx, d.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, d.observer, statementClass(query), query, took, err)
 	return err
 }
 
@@ -134,9 +136,7 @@ func (d *logDriver) ExecContext(
 	result, err := drv.ExecContext(ctx, query, args...)
 	took := d.now().Sub(start)
 	logQuery(d.logger, ctx, d.slow, query, args, took, err)
-	notifyObserver(ctx, d.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, d.observer, statementClass(query), query, took, err)
 	return result, err
 }
 
@@ -155,9 +155,7 @@ func (d *logDriver) QueryContext(
 	rows, err := drv.QueryContext(ctx, query, args...)
 	took := d.now().Sub(start)
 	logQuery(d.logger, ctx, d.slow, query, args, took, err)
-	notifyObserver(ctx, d.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, d.observer, statementClass(query), query, took, err)
 	return rows, err
 }
 
@@ -165,9 +163,7 @@ func (d *logDriver) Tx(ctx context.Context) (dialect.Tx, error) {
 	start := d.now()
 	t, err := d.Driver.Tx(ctx)
 	took := d.now().Sub(start)
-	notifyObserver(ctx, d.observer, StatementObservation{
-		Class: StatementClassTransaction, Duration: took, Err: err,
-	})
+	observeStatement(ctx, d.observer, StatementClassTransaction, "", took, err)
 	if err != nil {
 		return nil, err
 	}
@@ -186,9 +182,7 @@ func (d *logDriver) BeginTx(ctx context.Context, opts *sql.TxOptions) (dialect.T
 	start := d.now()
 	t, err := drv.BeginTx(ctx, opts)
 	took := d.now().Sub(start)
-	notifyObserver(ctx, d.observer, StatementObservation{
-		Class: StatementClassTransaction, Duration: took, Err: err,
-	})
+	observeStatement(ctx, d.observer, StatementClassTransaction, "", took, err)
 	if err != nil {
 		return nil, err
 	}
@@ -221,9 +215,7 @@ func (t *logTx) Exec(ctx context.Context, query string, args, v any) error {
 	err := t.Tx.Exec(ctx, query, args, v)
 	took := t.now().Sub(start)
 	logQuery(t.logger, ctx, t.slow, query, args, took, err)
-	notifyObserver(ctx, t.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, t.observer, statementClass(query), query, took, err)
 	return err
 }
 
@@ -232,9 +224,7 @@ func (t *logTx) Query(ctx context.Context, query string, args, v any) error {
 	err := t.Tx.Query(ctx, query, args, v)
 	took := t.now().Sub(start)
 	logQuery(t.logger, ctx, t.slow, query, args, took, err)
-	notifyObserver(ctx, t.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, t.observer, statementClass(query), query, took, err)
 	return err
 }
 
@@ -256,9 +246,7 @@ func (t *logTx) ExecContext(
 	result, err := tx.ExecContext(ctx, query, args...)
 	took := t.now().Sub(start)
 	logQuery(t.logger, ctx, t.slow, query, args, took, err)
-	notifyObserver(ctx, t.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, t.observer, statementClass(query), query, took, err)
 	return result, err
 }
 
@@ -277,19 +265,27 @@ func (t *logTx) QueryContext(
 	rows, err := tx.QueryContext(ctx, query, args...)
 	took := t.now().Sub(start)
 	logQuery(t.logger, ctx, t.slow, query, args, took, err)
-	notifyObserver(ctx, t.observer, StatementObservation{
-		Class: statementClass(query), Duration: took, Err: err,
-	})
+	observeStatement(ctx, t.observer, statementClass(query), query, took, err)
 	return rows, err
 }
 
-func notifyObserver(
+func observeStatement(
 	ctx context.Context,
 	observer StatementObserver,
-	observation StatementObservation,
+	class StatementClass,
+	query string,
+	duration time.Duration,
+	err error,
 ) {
 	if observer == nil {
 		return
+	}
+	observation := StatementObservation{
+		Class: class, Duration: duration, Err: err,
+	}
+	if trace.SpanFromContext(ctx).IsRecording() {
+		observation.SQLTemplate = sqlTemplate(query)
+		observation.SQLState = sqlState(err)
 	}
 	defer func() {
 		_ = recover()
@@ -309,30 +305,70 @@ func statementClass(query string) StatementClass {
 }
 
 func logQuery(log *logger.Logger, ctx context.Context, slow time.Duration, query string, _ any, took time.Duration, err error) {
-	fields := safeQueryFields(query, took)
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	level := zap.DebugLevel
+	message := entDatabaseQueryMessage
 	switch {
 	case err != nil:
-		// A canceled request aborting its query is request noise, not a
-		// database problem.
-		if errors.Is(err, context.Canceled) {
-			return
-		}
-		fields = append(fields, zap.String("error_type", fmt.Sprintf("%T", err)))
-		log.Error(ctx, "query failed", fields...)
+		level = zap.ErrorLevel
+		message = failedEntDatabaseQueryMessage
 	case took >= slow:
-		log.Warn(ctx, "slow query", fields...)
-	default:
-		log.Debug(ctx, "query", fields...)
+		level = zap.WarnLevel
+		message = slowEntDatabaseQueryMessage
 	}
+	if !log.Enabled(zapcore.Level(level)) {
+		return
+	}
+
+	template := sqlTemplate(query)
+	fields := safeQueryFields(query, template, took)
+	if err != nil {
+		fields = append(fields, zap.String("error_type", fmt.Sprintf("%T", err)))
+		if state := sqlState(err); state != "" {
+			fields = append(fields, zap.String("sql_state", state))
+		}
+		log.Error(ctx, message, fields...)
+		return
+	}
+	if took >= slow {
+		log.Warn(ctx, message, fields...)
+		return
+	}
+	log.Debug(ctx, message, fields...)
 }
 
-func safeQueryFields(query string, took time.Duration) []zap.Field {
+func safeQueryFields(query, template string, took time.Duration) []zap.Field {
 	digest := sha256.Sum256([]byte(query))
 	return []zap.Field{
 		zap.String("operation", sqlOperation(query)),
+		zap.String("sql_template", template),
 		zap.String("query_hash", hex.EncodeToString(digest[:])),
-		zap.Duration("took", took),
+		logger.DurationMS(took),
 	}
+}
+
+type sqlStateError interface {
+	SQLState() string
+}
+
+func sqlState(err error) string {
+	var stateError sqlStateError
+	if !errors.As(err, &stateError) {
+		return ""
+	}
+	state := stateError.SQLState()
+	if len(state) != 5 {
+		return ""
+	}
+	for index := range len(state) {
+		character := state[index]
+		if (character < 'A' || character > 'Z') && (character < '0' || character > '9') {
+			return ""
+		}
+	}
+	return state
 }
 
 func sqlOperation(query string) string {
