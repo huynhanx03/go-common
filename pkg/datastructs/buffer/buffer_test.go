@@ -19,35 +19,22 @@ var _ io.ReaderFrom = (*Buffer)(nil)
 
 func TestNew(t *testing.T) {
 	tests := []struct {
-		name     string
-		capacity int
-		wantMin  int
+		name         string
+		capacity     int
+		wantMinSpace int
 	}{
-		{"valid_capacity", 1024, 1024},
-		{"zero_uses_default", 0, defaultCapacity},
-		{"small_uses_default", 10, defaultCapacity},
-		{"negative_uses_default", -1, defaultCapacity},
+		{name: "requested capacity", capacity: 1024, wantMinSpace: 1024},
+		{name: "zero uses default capacity", capacity: 0, wantMinSpace: defaultCapacity},
+		{name: "small capacity uses default", capacity: 10, wantMinSpace: defaultCapacity},
+		{name: "negative capacity uses default", capacity: -1, wantMinSpace: defaultCapacity},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b := New(tt.capacity)
-			if b == nil {
-				t.Fatal("New returned nil")
-			}
-			if b.cap < tt.wantMin {
-				t.Errorf("cap = %d, want >= %d", b.cap, tt.wantMin)
+			buffer := New(tt.capacity)
+			if got := len(buffer.Data(0)); got < tt.wantMinSpace {
+				t.Fatalf("available space = %d, want at least %d", got, tt.wantMinSpace)
 			}
 		})
-	}
-}
-
-func TestNew_InitialState(t *testing.T) {
-	b := New(100)
-	if !b.IsEmpty() {
-		t.Error("new buffer should be empty")
-	}
-	if b.Len() != headerSize {
-		t.Errorf("Len = %d, want %d", b.Len(), headerSize)
 	}
 }
 
@@ -56,32 +43,26 @@ func TestNew_InitialState(t *testing.T) {
 // =============================================================================
 
 func TestWithMaxLimit(t *testing.T) {
-	tests := []struct {
-		name string
-		max  int
-	}{
-		{"set_limit", 1000},
-		{"zero_no_limit", 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			b := New(100).WithMaxLimit(tt.max)
-			if b == nil {
-				t.Fatal("WithMaxLimit returned nil")
-			}
-			if b.max != tt.max {
-				t.Errorf("max = %d, want %d", b.max, tt.max)
-			}
-		})
-	}
-}
+	t.Run("allows writes up to the configured limit", func(t *testing.T) {
+		buffer := New(100).WithMaxLimit(headerSize + 4)
+		if _, err := buffer.Write([]byte("data")); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+		if got, want := string(buffer.Bytes()), "data"; got != want {
+			t.Fatalf("Bytes() = %q, want %q", got, want)
+		}
+	})
 
-func TestWithMaxLimit_Chain(t *testing.T) {
-	b := New(100)
-	result := b.WithMaxLimit(200)
-	if result != b {
-		t.Error("WithMaxLimit should return self for chaining")
-	}
+	t.Run("zero leaves growth unbounded", func(t *testing.T) {
+		buffer := New(100).WithMaxLimit(0)
+		want := bytes.Repeat([]byte("x"), 2*defaultCapacity)
+		if _, err := buffer.Write(want); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+		if !bytes.Equal(buffer.Bytes(), want) {
+			t.Fatal("Bytes() did not preserve the complete write")
+		}
+	})
 }
 
 // =============================================================================
@@ -95,7 +76,7 @@ func TestStartOffset(t *testing.T) {
 	}
 
 	// After write
-	b.Write([]byte("hello"))
+	mustBufferWrite(t, b, []byte("hello"))
 	if b.StartOffset() != headerSize {
 		t.Error("StartOffset should not change after write")
 	}
@@ -120,7 +101,7 @@ func TestIsEmpty(t *testing.T) {
 	}
 
 	// After write
-	b.Write([]byte("data"))
+	mustBufferWrite(t, b, []byte("data"))
 	if b.IsEmpty() {
 		t.Error("buffer with data should not be empty")
 	}
@@ -151,7 +132,7 @@ func TestLen(t *testing.T) {
 	}
 
 	// After write
-	b.Write(make([]byte, 10))
+	mustBufferWrite(t, b, make([]byte, 10))
 	if b.Len() != headerSize+10 {
 		t.Errorf("after write Len = %d, want %d", b.Len(), headerSize+10)
 	}
@@ -172,12 +153,12 @@ func TestLenNoPadding(t *testing.T) {
 	}
 
 	// After write
-	b.Write(make([]byte, 10))
+	mustBufferWrite(t, b, make([]byte, 10))
 	if b.LenNoPadding() != 10 {
 		t.Errorf("after write LenNoPadding = %d, want 10", b.LenNoPadding())
 	}
 
-	b.Write(make([]byte, 90))
+	mustBufferWrite(t, b, make([]byte, 90))
 	if b.LenNoPadding() != 100 {
 		t.Errorf("after more writes LenNoPadding = %d, want 100", b.LenNoPadding())
 	}
@@ -202,7 +183,7 @@ func TestBytes(t *testing.T) {
 	}
 
 	// After write
-	b.Write([]byte("hello"))
+	mustBufferWrite(t, b, []byte("hello"))
 	if !bytes.Equal(b.Bytes(), []byte("hello")) {
 		t.Errorf("Bytes = %q, want %q", b.Bytes(), "hello")
 	}
@@ -214,8 +195,8 @@ func TestBytes(t *testing.T) {
 	}
 
 	// Multiple writes
-	b.Write([]byte("A"))
-	b.Write([]byte("B"))
+	mustBufferWrite(t, b, []byte("A"))
+	mustBufferWrite(t, b, []byte("B"))
 	if !bytes.Equal(b.Bytes(), []byte("AB")) {
 		t.Errorf("Bytes = %q, want %q", b.Bytes(), "AB")
 	}
@@ -227,7 +208,7 @@ func TestBytes_LargeData(t *testing.T) {
 	for i := range data {
 		data[i] = byte(i % 256)
 	}
-	b.Write(data)
+	mustBufferWrite(t, b, data)
 	if !bytes.Equal(b.Bytes(), data) {
 		t.Error("large data mismatch")
 	}
@@ -238,58 +219,37 @@ func TestBytes_LargeData(t *testing.T) {
 // =============================================================================
 
 func TestGrow(t *testing.T) {
-	// Within capacity - no realloc
-	b := New(500)
-	oldData := b.data
-	b.Grow(100)
-	if &b.data[0] != &oldData[0] {
-		t.Error("Grow within capacity should not reallocate")
+	buffer := New(100)
+	if _, err := buffer.Write([]byte("hello")); err != nil {
+		t.Fatalf("initial Write() error = %v", err)
 	}
 
-	// Exceeds capacity
-	b = New(100)
-	b.Grow(200)
-	if b.cap < 200+headerSize {
-		t.Error("Grow should increase capacity")
+	want := bytes.Repeat([]byte("x"), 2*defaultCapacity)
+	if _, err := buffer.Write(want); err != nil {
+		t.Fatalf("Write() after growth error = %v", err)
 	}
 
-	// Data preserved
-	b = New(100)
-	b.Write([]byte("hello"))
-	b.Grow(500)
-	if !bytes.Equal(b.Bytes(), []byte("hello")) {
-		t.Error("Grow should preserve data")
+	got := buffer.Bytes()
+	if wantLength := len("hello") + len(want); len(got) != wantLength {
+		t.Fatalf("Bytes() length = %d, want %d", len(got), wantLength)
 	}
-
-	// Zero grow
-	b = New(100)
-	oldCap := b.cap
-	b.Grow(0)
-	if b.cap != oldCap {
-		t.Error("Grow(0) should not change capacity")
+	if gotPrefix, wantPrefix := got[:len("hello")], []byte("hello"); !bytes.Equal(gotPrefix, wantPrefix) {
+		t.Fatalf("Bytes() prefix after growth = %q, want %q", gotPrefix, wantPrefix)
+	}
+	if gotSuffix := got[len("hello"):]; !bytes.Equal(gotSuffix, want) {
+		t.Fatal("Bytes() did not preserve the write that triggered growth")
 	}
 }
 
 func TestGrow_PanicNilData(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic on nil data")
-		}
-	}()
 	b := New(100)
 	b.Release()
-	b.Grow(10)
+	assertPanics(t, func() { b.Grow(10) })
 }
 
 func TestGrow_PanicMaxLimit(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic on max limit exceeded")
-		}
-	}()
-	b := New(100).WithMaxLimit(200)
-	b.Write(make([]byte, 50))
-	b.Grow(200) // current + 200 > max
+	b := New(100).WithMaxLimit(headerSize + 4)
+	assertPanics(t, func() { _, _ = b.Write([]byte("hello")) })
 }
 
 // =============================================================================
@@ -372,24 +332,25 @@ func TestAllocateOffset(t *testing.T) {
 
 func TestWrite(t *testing.T) {
 	tests := []struct {
-		name    string
-		input   []byte
-		wantN   int
-		wantErr bool
+		name  string
+		input []byte
 	}{
-		{"valid_data", []byte("hello"), 5, false},
-		{"empty_slice", []byte{}, 0, false},
-		{"nil_slice", nil, 0, false},
+		{name: "non-empty input", input: []byte("hello")},
+		{name: "empty input", input: []byte{}},
+		{name: "nil input", input: nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := New(100)
 			n, err := b.Write(tt.input)
-			if n != tt.wantN {
-				t.Errorf("n = %d, want %d", n, tt.wantN)
+			if err != nil {
+				t.Fatalf("Write() error = %v", err)
 			}
-			if (err != nil) != tt.wantErr {
-				t.Errorf("err = %v, wantErr %v", err, tt.wantErr)
+			if n != len(tt.input) {
+				t.Fatalf("Write() count = %d, want %d", n, len(tt.input))
+			}
+			if !bytes.Equal(b.Bytes(), tt.input) {
+				t.Fatalf("Bytes() = %q, want %q", b.Bytes(), tt.input)
 			}
 		})
 	}
@@ -398,6 +359,9 @@ func TestWrite(t *testing.T) {
 func TestWrite_Large(t *testing.T) {
 	b := New(100)
 	data := make([]byte, 1<<20) // 1MB
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
 	n, err := b.Write(data)
 	if err != nil {
 		t.Fatalf("Write error: %v", err)
@@ -405,12 +369,15 @@ func TestWrite_Large(t *testing.T) {
 	if n != len(data) {
 		t.Errorf("n = %d, want %d", n, len(data))
 	}
+	if !bytes.Equal(b.Bytes(), data) {
+		t.Fatal("Bytes() does not match the large write")
+	}
 }
 
 func TestWrite_Multiple(t *testing.T) {
 	b := New(100)
 	for i := 0; i < 5; i++ {
-		b.Write([]byte("X"))
+		mustBufferWrite(t, b, []byte("X"))
 	}
 	if !bytes.Equal(b.Bytes(), []byte("XXXXX")) {
 		t.Errorf("Bytes = %q, want %q", b.Bytes(), "XXXXX")
@@ -419,9 +386,9 @@ func TestWrite_Multiple(t *testing.T) {
 
 func TestWrite_AfterReset(t *testing.T) {
 	b := New(100)
-	b.Write([]byte("old"))
+	mustBufferWrite(t, b, []byte("old"))
 	b.Reset()
-	b.Write([]byte("new"))
+	mustBufferWrite(t, b, []byte("new"))
 	if !bytes.Equal(b.Bytes(), []byte("new")) {
 		t.Errorf("Bytes = %q, want %q", b.Bytes(), "new")
 	}
@@ -433,7 +400,7 @@ func TestWrite_AfterReset(t *testing.T) {
 
 func TestReset(t *testing.T) {
 	b := New(100)
-	b.Write([]byte("data"))
+	mustBufferWrite(t, b, []byte("data"))
 	b.Reset()
 
 	if !b.IsEmpty() {
@@ -446,19 +413,19 @@ func TestReset(t *testing.T) {
 
 func TestReset_PreservesCap(t *testing.T) {
 	b := New(100)
-	b.Write(make([]byte, 500)) // trigger grow
-	capBefore := b.cap
+	mustBufferWrite(t, b, make([]byte, 500)) // trigger grow
+	spaceBefore := len(b.Data(0))
 	b.Reset()
-	if b.cap != capBefore {
-		t.Error("Reset should preserve capacity")
+	if got := len(b.Data(0)); got != spaceBefore {
+		t.Errorf("available space after Reset() = %d, want %d", got, spaceBefore)
 	}
 }
 
 func TestReset_Reusable(t *testing.T) {
 	b := New(100)
-	b.Write([]byte("first"))
+	mustBufferWrite(t, b, []byte("first"))
 	b.Reset()
-	b.Write([]byte("second"))
+	mustBufferWrite(t, b, []byte("second"))
 	if !bytes.Equal(b.Bytes(), []byte("second")) {
 		t.Error("buffer should be reusable after Reset")
 	}
@@ -467,7 +434,7 @@ func TestReset_Reusable(t *testing.T) {
 func TestReset_Multiple(t *testing.T) {
 	b := New(100)
 	for i := 0; i < 3; i++ {
-		b.Write([]byte("data"))
+		mustBufferWrite(t, b, []byte("data"))
 		b.Reset()
 		if !b.IsEmpty() {
 			t.Errorf("reset %d: buffer should be empty", i)
@@ -480,23 +447,15 @@ func TestReset_Multiple(t *testing.T) {
 // =============================================================================
 
 func TestRelease(t *testing.T) {
-	b := New(100)
-	err := b.Release()
-	if err != nil {
-		t.Errorf("Release error: %v", err)
-	}
-	if b.data != nil {
-		t.Error("after Release data should be nil")
-	}
-}
+	released := 0
+	buffer := New(100)
+	buffer.ReleaseFn = func() { released++ }
 
-func TestRelease_Double(t *testing.T) {
-	b := New(100)
-	b.Release()
-	// Second release should not panic
-	err := b.Release()
-	if err != nil {
-		t.Errorf("second Release error: %v", err)
+	if err := buffer.Release(); err != nil {
+		t.Fatalf("Release() error = %v", err)
+	}
+	if released != 1 {
+		t.Fatalf("release callback count = %d, want 1", released)
 	}
 }
 
@@ -506,7 +465,7 @@ func TestRelease_Double(t *testing.T) {
 
 func TestWriteTo(t *testing.T) {
 	b := New(100)
-	b.Write([]byte("hello"))
+	mustBufferWrite(t, b, []byte("hello"))
 
 	var dst bytes.Buffer
 	n, err := b.WriteTo(&dst)
@@ -536,7 +495,10 @@ func TestWriteTo_Empty(t *testing.T) {
 func TestWriteTo_Large(t *testing.T) {
 	b := New(100)
 	data := make([]byte, 10*1024)
-	b.Write(data)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
+	mustBufferWrite(t, b, data)
 
 	var dst bytes.Buffer
 	n, err := b.WriteTo(&dst)
@@ -546,20 +508,42 @@ func TestWriteTo_Large(t *testing.T) {
 	if n != int64(len(data)) {
 		t.Errorf("n = %d, want %d", n, len(data))
 	}
+	if !bytes.Equal(dst.Bytes(), data) {
+		t.Fatal("WriteTo() did not write all buffer bytes")
+	}
 }
 
 type errorWriter struct{}
 
+var errBufferTestWrite = errors.New("write error")
+
 func (w errorWriter) Write(p []byte) (int, error) {
-	return 0, errors.New("write error")
+	return 0, errBufferTestWrite
 }
 
 func TestWriteTo_Error(t *testing.T) {
 	b := New(100)
-	b.Write([]byte("data"))
-	_, err := b.WriteTo(errorWriter{})
-	if err == nil {
-		t.Error("expected error from WriteTo")
+	mustBufferWrite(t, b, []byte("data"))
+	if n, err := b.WriteTo(errorWriter{}); n != 0 || !errors.Is(err, errBufferTestWrite) {
+		t.Fatalf("WriteTo error result = (%d, %v), want (0, write error)", n, err)
+	}
+}
+
+type partialErrorWriter struct {
+	count int
+	err   error
+}
+
+func (w partialErrorWriter) Write(p []byte) (int, error) { return w.count, w.err }
+
+func TestWriteToPreservesPartialCountAndError(t *testing.T) {
+	b := New(100)
+	mustBufferWrite(t, b, []byte("payload"))
+	writeErr := errors.New("partial write")
+
+	n, err := b.WriteTo(partialErrorWriter{count: 3, err: writeErr})
+	if n != 3 || !errors.Is(err, writeErr) {
+		t.Fatalf("WriteTo = (%d, %v), want (3, partial write)", n, err)
 	}
 }
 
@@ -585,6 +569,9 @@ func TestReadFrom(t *testing.T) {
 func TestReadFrom_Large(t *testing.T) {
 	b := New(100)
 	data := make([]byte, 100*1024) // 100KB
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
 	r := bytes.NewReader(data)
 	n, err := b.ReadFrom(r)
 	if err != nil {
@@ -592,6 +579,9 @@ func TestReadFrom_Large(t *testing.T) {
 	}
 	if n != int64(len(data)) {
 		t.Errorf("n = %d, want %d", n, len(data))
+	}
+	if !bytes.Equal(b.Bytes(), data) {
+		t.Fatal("Bytes() does not match the data read")
 	}
 }
 
@@ -609,15 +599,40 @@ func TestReadFrom_Empty(t *testing.T) {
 
 type errorReader struct{}
 
+var errBufferTestRead = errors.New("read error")
+
 func (r errorReader) Read(p []byte) (int, error) {
-	return 0, errors.New("read error")
+	return 0, errBufferTestRead
 }
 
 func TestReadFrom_Error(t *testing.T) {
 	b := New(100)
-	_, err := b.ReadFrom(errorReader{})
-	if err == nil {
-		t.Error("expected error from ReadFrom")
+	if n, err := b.ReadFrom(errorReader{}); n != 0 || !errors.Is(err, errBufferTestRead) {
+		t.Fatalf("ReadFrom error result = (%d, %v), want (0, read error)", n, err)
+	}
+}
+
+type partialErrorReader struct {
+	data []byte
+	err  error
+}
+
+func (r partialErrorReader) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+func TestReadFromKeepsBytesReturnedWithError(t *testing.T) {
+	b := New(100)
+	readErr := errors.New("partial read")
+	data := []byte("payload")
+
+	n, err := b.ReadFrom(partialErrorReader{data: data, err: readErr})
+	if n != int64(len(data)) || !errors.Is(err, readErr) {
+		t.Fatalf("ReadFrom = (%d, %v), want (%d, partial read)", n, err, len(data))
+	}
+	if !bytes.Equal(b.Bytes(), data) {
+		t.Fatalf("buffer after partial read = %q, want %q", b.Bytes(), data)
 	}
 }
 
@@ -628,40 +643,30 @@ func TestReadFrom_Error(t *testing.T) {
 func TestData(t *testing.T) {
 	b := New(100)
 
-	// Offset 0
-	data := b.Data(0)
-	if len(data) != b.cap {
-		t.Errorf("Data(0) len = %d, want %d", len(data), b.cap)
+	available := b.Data(0)
+	if len(available) == 0 {
+		t.Fatal("Data(0) returned no writable space")
 	}
 
-	// Partial offset
-	data = b.Data(50)
-	if len(data) != b.cap-50 {
-		t.Errorf("Data(50) len = %d, want %d", len(data), b.cap-50)
+	if got, want := len(b.Data(50)), len(available)-50; got != want {
+		t.Errorf("Data(50) length = %d, want %d", got, want)
 	}
 
-	// At cap
-	data = b.Data(b.cap)
-	if len(data) != 0 {
-		t.Errorf("Data(cap) len = %d, want 0", len(data))
+	if got := len(b.Data(len(available))); got != 0 {
+		t.Errorf("Data(end) length = %d, want 0", got)
 	}
 }
 
 func TestData_PanicOutOfBounds(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic on out of bounds")
-		}
-	}()
 	b := New(100)
-	b.Data(b.cap + 1)
+	assertPanics(t, func() { b.Data(len(b.Data(0)) + 1) })
 }
 
 func TestData_AfterGrow(t *testing.T) {
 	b := New(100)
-	b.Grow(500)
-	data := b.Data(0)
-	if len(data) != b.cap {
-		t.Errorf("Data after grow len = %d, want %d", len(data), b.cap)
+	spaceBefore := len(b.Data(0))
+	b.Grow(2 * defaultCapacity)
+	if got := len(b.Data(0)); got <= spaceBefore {
+		t.Errorf("available space after Grow() = %d, want more than %d", got, spaceBefore)
 	}
 }

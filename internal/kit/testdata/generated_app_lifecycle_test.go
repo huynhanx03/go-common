@@ -15,7 +15,6 @@ import (
 
 	"example.com/shop/internal/catalog"
 	commonent "github.com/huynhanx03/go-common/pkg/database/ent"
-	"github.com/huynhanx03/go-common/pkg/logger"
 	"github.com/huynhanx03/go-common/pkg/settings"
 )
 
@@ -40,7 +39,7 @@ func TestGeneratedAppShutdownDrainsRequests(t *testing.T) {
 
 	application, err := New(context.Background(), Config{
 		Address: address,
-		Logger:  logger.LoggerConfig{Mode: settings.EnvDev, Env: settings.EnvDev, Service: "integration"},
+		Logger:  settings.Logger{Environment: settings.EnvDev, Service: "integration"},
 		Database: settings.Database{
 			Driver: commonent.DriverPostgres, Host: database.Hostname(), Port: port,
 			Username: database.User.Username(), Password: password, Database: strings.TrimPrefix(database.Path, "/"),
@@ -51,10 +50,10 @@ func TestGeneratedAppShutdownDrainsRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeCount := new(atomic.Int32)
-	closeDependencies := application.closeFunc
-	application.closeFunc = func() error {
+	shutdownDependencies := application.shutdownResources
+	application.shutdownResources = func(ctx context.Context) error {
 		closeCount.Add(1)
-		return closeDependencies()
+		return shutdownDependencies(ctx)
 	}
 
 	runContext, cancelRun := context.WithCancel(context.Background())

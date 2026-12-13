@@ -27,6 +27,5 @@ const (
 	usernameFieldName  = "username"
 	tokenIDFieldName   = "token ID"
 
-	jwtKeyIDHeader       = "kid"
-	validKeyIDCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
+	jwtKeyIDHeader = "kid"
 )

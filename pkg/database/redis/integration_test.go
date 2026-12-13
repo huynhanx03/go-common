@@ -25,7 +25,7 @@ func TestRedisIntegration(t *testing.T) {
 func newTestEngine(t *testing.T) *RedisEngine {
 	t.Helper()
 
-	address := containers.StartRedis(t)
+	address := containers.RedisForTest(t).Address()
 	config := testRedisConfig(address)
 	config.Namespace = "redis-test-app"
 	config.PoolSize = 10
@@ -40,6 +40,6 @@ func newTestEngine(t *testing.T) *RedisEngine {
 	if err != nil {
 		t.Fatalf("connect to Redis: %v", err)
 	}
-	t.Cleanup(engine.Close)
+	t.Cleanup(func() { _ = engine.Shutdown(context.Background()) })
 	return engine
 }

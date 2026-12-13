@@ -63,7 +63,7 @@ func TestNumericKeysRemainUnmodified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() { _ = c.Shutdown(context.Background()) })
 	ctx := context.Background()
 
 	if !c.Set(42, "value") {
@@ -95,16 +95,30 @@ func TestSetWithTTL(t *testing.T) {
 	t.Run("expires the value", func(t *testing.T) {
 		c := newTestCache(t)
 		ctx := context.Background()
-		if !c.SetWithTTL(ctx, "k", "v", 150*time.Millisecond) {
+		ttl := 50 * time.Millisecond
+		storedAt := time.Now()
+		if !c.SetWithTTL(ctx, "k", "v", ttl) {
 			t.Fatal("SetWithTTL returned false")
 		}
 		if _, ok := c.Get(ctx, "k"); !ok {
 			t.Fatal("key missing right after SetWithTTL")
 		}
-
-		time.Sleep(500 * time.Millisecond)
-		if _, ok := c.Get(ctx, "k"); ok {
-			t.Fatal("key still present after TTL elapsed")
+		deadline := time.NewTimer(ttl + time.Second)
+		defer deadline.Stop()
+		poll := time.NewTicker(5 * time.Millisecond)
+		defer poll.Stop()
+		for {
+			if _, ok := c.Get(ctx, "k"); !ok {
+				if time.Since(storedAt) < ttl {
+					t.Fatal("key expired before its TTL elapsed")
+				}
+				return
+			}
+			select {
+			case <-poll.C:
+			case <-deadline.C:
+				t.Fatal("key remained present after its TTL elapsed")
+			}
 		}
 	})
 }
@@ -143,7 +157,7 @@ func TestGetRejectsUnexpectedStoredType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() { _ = c.Shutdown(context.Background()) })
 	ctx := context.Background()
 	c.inner.Set(dataCacheKey("key"), 42, defaultCost)
 	c.inner.Wait()

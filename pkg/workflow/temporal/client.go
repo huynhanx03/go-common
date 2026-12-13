@@ -32,8 +32,9 @@ type dialOptions struct {
 
 // Client owns a connected Temporal SDK client.
 type Client struct {
-	sdk       client.Client
-	closeOnce sync.Once
+	sdk          client.Client
+	shutdownOnce sync.Once
+	shutdownDone chan struct{}
 }
 
 // Dial connects to Temporal using the caller's context and application settings.
@@ -120,7 +121,7 @@ func dial(
 		}
 		return nil, errors.Join(ErrDialFailed, connectionErr)
 	}
-	return &Client{sdk: sdkClient}, nil
+	return &Client{sdk: sdkClient, shutdownDone: make(chan struct{})}, nil
 }
 
 func validateClientConfig(config settings.Temporal) error {
@@ -174,5 +175,28 @@ func cloneClientOptions(options client.Options) client.Options {
 // SDK returns the native Temporal client for schedules, workflow starts, and signals.
 func (c *Client) SDK() client.Client { return c.sdk }
 
-// Close releases the connection once.
-func (c *Client) Close() { c.closeOnce.Do(c.sdk.Close) }
+// Shutdown releases the connection once. The native SDK close operation has
+// no context-aware API, so it runs once in the background while callers wait
+// only until their own shutdown deadline.
+func (c *Client) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		return ErrInvalidContext
+	}
+	c.shutdownOnce.Do(func() {
+		go func() {
+			c.sdk.Close()
+			close(c.shutdownDone)
+		}()
+	})
+	select {
+	case <-c.shutdownDone:
+		return nil
+	case <-ctx.Done():
+		select {
+		case <-c.shutdownDone:
+			return nil
+		default:
+			return ctx.Err()
+		}
+	}
+}

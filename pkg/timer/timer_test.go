@@ -36,7 +36,18 @@ func TestCachedTimerStalenessAndConcurrentStopAreBounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCachedTimer: %v", err)
 	}
-	time.Sleep(3 * step)
+	initial := timer.Now()
+	ticker := time.NewTicker(step)
+	defer ticker.Stop()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for timer.Now() == initial {
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatal("cached time did not advance on a ticker interval")
+		}
+	}
 	now := time.Now()
 	cached := time.Unix(0, timer.Now())
 	if staleness := now.Sub(cached); staleness < 0 || staleness > 4*step {

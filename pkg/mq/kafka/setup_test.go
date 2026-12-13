@@ -24,8 +24,8 @@ func TestMain(m *testing.M) {
 	// Check if Docker is available
 	ctx := context.Background()
 	if !isDockerRunning(ctx) {
-		fmt.Println("Docker not running, skipping integration setup.")
-		os.Exit(m.Run())
+		fmt.Fprintln(os.Stderr, "GO_COMMON_INTEGRATION=1 requires a running Docker daemon")
+		os.Exit(1)
 	}
 
 	// Setup global Kafka container
@@ -40,12 +40,15 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	// Teardown
-	terminate()
+	if err := terminate(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to terminate Kafka container: %v\n", err)
+		code = 1
+	}
 
 	os.Exit(code)
 }
 
-func setupKafkaContainer(ctx context.Context) ([]string, func(), error) {
+func setupKafkaContainer(ctx context.Context) ([]string, func() error, error) {
 	req := testcontainers.ContainerRequest{
 		Image: kafkaImage,
 		Env: map[string]string{
@@ -86,10 +89,8 @@ func setupKafkaContainer(ctx context.Context) ([]string, func(), error) {
 
 	brokers := []string{fmt.Sprintf("localhost:%s", mappedPort)}
 
-	terminate := func() {
-		if err := container.Terminate(ctx); err != nil {
-			fmt.Printf("failed to terminate container: %v\n", err)
-		}
+	terminate := func() error {
+		return container.Terminate(ctx)
 	}
 
 	return brokers, terminate, nil

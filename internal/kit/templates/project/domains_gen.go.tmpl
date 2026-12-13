@@ -1,11 +1,11 @@
 package app
 
 import (
+	"context"
 	"entgo.io/ent/dialect/sql"
 	"github.com/gin-gonic/gin"
 	"github.com/huynhanx03/go-common/pkg/logger"
 {{if .HasSoftDelete}}
-	"context"
 	"entgo.io/ent"
 {{end}}
 {{if .HasResources}}
@@ -33,7 +33,7 @@ type domainDependencies struct {
 {{end}}
 }
 
-func newDomainDependencies(driver *sql.Driver, log *logger.Logger) (domainDependencies, func() error, error) {
+func newDomainDependencies(driver *sql.Driver, log *logger.Logger) (domainDependencies, func(context.Context) error, error) {
 {{if .HasResources}}
 	registerEntErrorPredicates.Do(func() {
 		commonent.RegisterErrorPredicates(commonent.ErrorPredicates{
@@ -64,9 +64,19 @@ func newDomainDependencies(driver *sql.Driver, log *logger.Logger) (domainDepend
 	}))
 {{end}}
 {{end}}
-	return domainDependencies{logger: log, client: client}, client.Close, nil
+	return domainDependencies{logger: log, client: client}, func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return client.Close()
+	}, nil
 {{else}}
-	return domainDependencies{logger: log}, driver.DB().Close, nil
+	return domainDependencies{logger: log}, func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return driver.DB().Close()
+	}, nil
 {{end}}
 }
 

@@ -46,17 +46,6 @@ func (control *synchronizedDebugLevelControl) SetLevel(level string) error {
 	return nil
 }
 
-type signalDoneContext struct {
-	context.Context
-	started chan struct{}
-	once    sync.Once
-}
-
-func (ctx *signalDoneContext) Done() <-chan struct{} {
-	ctx.once.Do(func() { close(ctx.started) })
-	return ctx.Context.Done()
-}
-
 func (control *failNextDebugLevelControl) CurrentLevel() string { return control.level }
 
 func (control *failNextDebugLevelControl) SetLevel(level string) error {
@@ -352,7 +341,7 @@ func TestDebugWindowIdempotencyAndLeaseOwnership(t *testing.T) {
 	}
 }
 
-func TestDebugWindowRunRestoresBaselineOnLifecycleCancellation(t *testing.T) {
+func TestDebugWindowShutdownRestoresBaseline(t *testing.T) {
 	control := &debugLevelControlStub{level: "info"}
 	window, err := NewDebugWindow(control, "info", time.Hour, nil)
 	if err != nil {
@@ -363,26 +352,11 @@ func TestDebugWindowRunRestoresBaselineOnLifecycleCancellation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Activate: %v", err)
 	}
-	base, cancel := context.WithCancel(context.Background())
-	ctx := &signalDoneContext{Context: base, started: make(chan struct{})}
-	result := make(chan error, 1)
-	go func() { result <- window.Run(ctx) }()
-	select {
-	case <-ctx.started:
-	case <-time.After(time.Second):
-		t.Fatal("Run did not wait for lifecycle cancellation")
-	}
-	cancel()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatalf("Run after cancellation: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Run did not restore and return")
+	if err := window.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
 	}
 	if control.CurrentLevel() != "info" {
-		t.Fatalf("level after Run = %q, want baseline", control.CurrentLevel())
+		t.Fatalf("level after Shutdown = %q, want baseline", control.CurrentLevel())
 	}
 	if _, active := window.Active(); active {
 		t.Fatal("Run left an active lease after shutdown")
@@ -459,8 +433,5 @@ func TestDebugWindowRejectsInvalidRequestsAndControls(t *testing.T) {
 	}
 	if err := window.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
-	}
-	if err := window.Run(nil); !errors.Is(err, ErrInvalidDebugWindow) {
-		t.Fatalf("Run on nil context = %v, want invalid window", err)
 	}
 }

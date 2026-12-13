@@ -149,7 +149,7 @@ func TestRuntimeCacheRequiresLocalTierAndValidConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer remoteOnly.Close()
+	defer func() { _ = remoteOnly.Shutdown(context.Background()) }()
 	if _, err := authcasbin.NewRuntimeCache(remoteOnly, time.Minute); !errors.Is(err, authcasbin.ErrInvalidCache) {
 		t.Fatalf("NewRuntimeCache(L2-only) error = %v", err)
 	}
@@ -165,7 +165,7 @@ func newRuntimeTestCache(t *testing.T, engine *memoryL1) *commoncache.Cache {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(cache.Close)
+	t.Cleanup(func() { _ = cache.Shutdown(context.Background()) })
 	return cache
 }
 
@@ -240,7 +240,7 @@ func (cache *memoryL1) RevokeMany(ctx context.Context, keys ...string) error {
 	return nil
 }
 
-func (cache *memoryL1) Close() {}
+func (cache *memoryL1) Shutdown(context.Context) error { return nil }
 
 type emptyL2 struct{}
 
@@ -252,4 +252,4 @@ func (emptyL2) SetWithVersion(context.Context, string, string, []byte, time.Dura
 func (emptyL2) DeleteValueWithVersion(context.Context, string, string, string) error { return nil }
 func (emptyL2) Revoke(context.Context, string) error                                 { return nil }
 func (emptyL2) RevokeMany(context.Context, ...string) error                          { return nil }
-func (emptyL2) Close()                                                               {}
+func (emptyL2) Shutdown(context.Context) error                                       { return nil }

@@ -27,27 +27,27 @@ var _ io.StringWriter = (*ElasticRing)(nil)
 func TestElasticRing_Done(t *testing.T) {
 	tests := []struct {
 		name  string
-		setup func() *ElasticRing
+		setup func(t *testing.T) *ElasticRing
 	}{
 		{
 			name: "after_write",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 		},
 		{
 			name: "nil_ring",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				return &ElasticRing{} // ring is nil
 			},
 		},
 		{
 			name: "after_reset",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				er.Reset()
 				return er
 			},
@@ -55,7 +55,7 @@ func TestElasticRing_Done(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			er := tt.setup()
+			er := tt.setup(t)
 			er.Done() // should not panic
 			if er.ring != nil {
 				t.Error("ring should be nil after Done")
@@ -66,7 +66,7 @@ func TestElasticRing_Done(t *testing.T) {
 
 func TestElasticRing_Done_Double(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("data"))
+	mustElasticRingWrite(t, er, []byte("data"))
 	er.Done()
 	er.Done() // should not panic
 	if er.ring != nil {
@@ -76,7 +76,7 @@ func TestElasticRing_Done_Double(t *testing.T) {
 
 func TestElasticRing_Done_Reuse(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("first"))
+	mustElasticRingWrite(t, er, []byte("first"))
 	er.Done()
 
 	// Should allocate new buffer from pool
@@ -99,16 +99,16 @@ func TestElasticRing_Done_Reuse(t *testing.T) {
 func TestElasticRing_Peek(t *testing.T) {
 	tests := []struct {
 		name     string
-		setup    func() *ElasticRing
+		setup    func(t *testing.T) *ElasticRing
 		n        int
 		wantHead []byte
 		wantTail []byte
 	}{
 		{
 			name: "happy_path",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 			n:        5,
@@ -117,7 +117,7 @@ func TestElasticRing_Peek(t *testing.T) {
 		},
 		{
 			name: "nil_ring",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				return &ElasticRing{}
 			},
 			n:        5,
@@ -126,9 +126,9 @@ func TestElasticRing_Peek(t *testing.T) {
 		},
 		{
 			name: "zero_n",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 			n:        0,
@@ -137,9 +137,9 @@ func TestElasticRing_Peek(t *testing.T) {
 		},
 		{
 			name: "large_n",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hi"))
+				mustElasticRingWrite(t, er, []byte("hi"))
 				return er
 			},
 			n:        100,
@@ -149,7 +149,7 @@ func TestElasticRing_Peek(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			er := tt.setup()
+			er := tt.setup(t)
 			head, tail := er.Peek(tt.n)
 			if !bytes.Equal(head, tt.wantHead) {
 				t.Errorf("head = %q, want %q", head, tt.wantHead)
@@ -163,19 +163,20 @@ func TestElasticRing_Peek(t *testing.T) {
 
 func TestElasticRing_Peek_NoAdvance(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 
-	// Peek should not consume data
-	er.Peek(3)
+	if head, tail := er.Peek(3); string(head) != "hel" || tail != nil {
+		t.Fatalf("Peek(3) = %q, %q; want hel, nil", head, tail)
+	}
 	if er.Buffered() != 5 {
 		t.Errorf("Buffered after Peek = %d, want 5", er.Buffered())
 	}
 
 	// Data should still be readable
 	buf := make([]byte, 5)
-	n, _ := er.Read(buf)
-	if n != 5 || string(buf) != "hello" {
-		t.Error("data should still be readable after Peek")
+	n := mustElasticRingRead(t, er, buf)
+	if n != len(buf) || string(buf) != "hello" {
+		t.Fatalf("Read() after Peek = (%d, %q); want (5, hello)", n, buf)
 	}
 }
 
@@ -186,16 +187,16 @@ func TestElasticRing_Peek_NoAdvance(t *testing.T) {
 func TestElasticRing_Discard(t *testing.T) {
 	tests := []struct {
 		name    string
-		setup   func() *ElasticRing
+		setup   func(t *testing.T) *ElasticRing
 		n       int
 		wantN   int
 		wantErr error
 	}{
 		{
 			name: "happy_path",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 			n:       3,
@@ -204,7 +205,7 @@ func TestElasticRing_Discard(t *testing.T) {
 		},
 		{
 			name: "nil_ring",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				return &ElasticRing{}
 			},
 			n:       5,
@@ -213,9 +214,9 @@ func TestElasticRing_Discard(t *testing.T) {
 		},
 		{
 			name: "zero_n",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 			n:       0,
@@ -224,9 +225,9 @@ func TestElasticRing_Discard(t *testing.T) {
 		},
 		{
 			name: "large_n",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hi"))
+				mustElasticRingWrite(t, er, []byte("hi"))
 				return er
 			},
 			n:       100,
@@ -236,7 +237,7 @@ func TestElasticRing_Discard(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			er := tt.setup()
+			er := tt.setup(t)
 			n, err := er.Discard(tt.n)
 			if n != tt.wantN {
 				t.Errorf("n = %d, want %d", n, tt.wantN)
@@ -250,8 +251,8 @@ func TestElasticRing_Discard(t *testing.T) {
 
 func TestElasticRing_Discard_PoolReturn(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
-	er.Discard(5) // discard all
+	mustElasticRingWrite(t, er, []byte("hello"))
+	mustElasticRingDiscard(t, er, 5) // discard all
 
 	// Ring should be returned to pool
 	if er.ring != nil {
@@ -266,16 +267,16 @@ func TestElasticRing_Discard_PoolReturn(t *testing.T) {
 func TestElasticRing_Read(t *testing.T) {
 	tests := []struct {
 		name    string
-		setup   func() *ElasticRing
+		setup   func(t *testing.T) *ElasticRing
 		bufSize int
 		wantN   int
 		wantErr error
 	}{
 		{
 			name: "happy_path",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 			bufSize: 10,
@@ -284,7 +285,7 @@ func TestElasticRing_Read(t *testing.T) {
 		},
 		{
 			name: "nil_ring",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				return &ElasticRing{}
 			},
 			bufSize: 10,
@@ -293,9 +294,9 @@ func TestElasticRing_Read(t *testing.T) {
 		},
 		{
 			name: "partial_read",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello world"))
+				mustElasticRingWrite(t, er, []byte("hello world"))
 				return er
 			},
 			bufSize: 5,
@@ -305,7 +306,7 @@ func TestElasticRing_Read(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			er := tt.setup()
+			er := tt.setup(t)
 			buf := make([]byte, tt.bufSize)
 			n, err := er.Read(buf)
 			if n != tt.wantN {
@@ -320,7 +321,7 @@ func TestElasticRing_Read(t *testing.T) {
 
 func TestElasticRing_Read_NilBuf(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 
 	n, err := er.Read(nil)
 	if n != 0 || err != nil {
@@ -330,7 +331,7 @@ func TestElasticRing_Read_NilBuf(t *testing.T) {
 
 func TestElasticRing_Read_EmptyBuf(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 
 	n, err := er.Read([]byte{})
 	if n != 0 || err != nil {
@@ -340,10 +341,10 @@ func TestElasticRing_Read_EmptyBuf(t *testing.T) {
 
 func TestElasticRing_Read_PoolReturn(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 
 	buf := make([]byte, 10)
-	er.Read(buf) // reads all
+	mustElasticRingRead(t, er, buf) // reads all
 
 	// Ring should be returned to pool
 	if er.ring != nil {
@@ -357,7 +358,7 @@ func TestElasticRing_Read_PoolReturn(t *testing.T) {
 
 func TestElasticRing_ReadByte(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("ABC"))
+	mustElasticRingWrite(t, er, []byte("ABC"))
 
 	b, err := er.ReadByte()
 	if err != nil {
@@ -428,7 +429,7 @@ func TestElasticRing_Write_LazyAlloc(t *testing.T) {
 		t.Error("ring should be nil before first write")
 	}
 
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 	if er.ring == nil {
 		t.Error("ring should be allocated after write")
 	}
@@ -436,12 +437,12 @@ func TestElasticRing_Write_LazyAlloc(t *testing.T) {
 
 func TestElasticRing_Write_NoAllocOnEmpty(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte{}) // empty write
+	mustElasticRingWrite(t, er, []byte{}) // empty write
 	if er.ring != nil {
 		t.Error("ring should not allocate on empty write")
 	}
 
-	er.Write(nil) // nil write
+	mustElasticRingWrite(t, er, nil) // nil write
 	if er.ring != nil {
 		t.Error("ring should not allocate on nil write")
 	}
@@ -466,7 +467,7 @@ func TestElasticRing_Write_Large(t *testing.T) {
 func TestElasticRing_Write_Multiple(t *testing.T) {
 	er := &ElasticRing{}
 	for i := 0; i < 5; i++ {
-		er.Write([]byte("X"))
+		mustElasticRingWrite(t, er, []byte("X"))
 	}
 	if !bytes.Equal(er.Bytes(), []byte("XXXXX")) {
 		t.Errorf("Bytes = %q, want XXXXX", er.Bytes())
@@ -554,30 +555,30 @@ func TestElasticRing_WriteString_NoAllocOnEmpty(t *testing.T) {
 func TestElasticRing_Buffered(t *testing.T) {
 	tests := []struct {
 		name  string
-		setup func() *ElasticRing
+		setup func(t *testing.T) *ElasticRing
 		want  int
 	}{
 		{
 			name: "after_write",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 			want: 5,
 		},
 		{
 			name: "nil_ring",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				return &ElasticRing{}
 			},
 			want: 0,
 		},
 		{
 			name: "after_reset",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				er.Reset()
 				return er
 			},
@@ -586,7 +587,7 @@ func TestElasticRing_Buffered(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			er := tt.setup()
+			er := tt.setup(t)
 			if got := er.Buffered(); got != tt.want {
 				t.Errorf("Buffered = %d, want %d", got, tt.want)
 			}
@@ -606,7 +607,7 @@ func TestElasticRing_Available(t *testing.T) {
 	}
 
 	// After write
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 	initial := er.Available()
 	if initial <= 0 {
 		t.Error("Available after write should be > 0")
@@ -614,7 +615,7 @@ func TestElasticRing_Available(t *testing.T) {
 
 	// Read should increase
 	buf := make([]byte, 3)
-	er.Read(buf)
+	mustElasticRingRead(t, er, buf)
 	if er.Available() <= initial {
 		t.Error("Available should increase after read")
 	}
@@ -632,7 +633,7 @@ func TestElasticRing_Len(t *testing.T) {
 	}
 
 	// After write
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 	if er.Len() <= 0 {
 		t.Error("Len after alloc should be > 0")
 	}
@@ -650,7 +651,7 @@ func TestElasticRing_Cap(t *testing.T) {
 	}
 
 	// After write
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 	if er.Cap() <= 0 {
 		t.Error("Cap after alloc should be > 0")
 	}
@@ -663,32 +664,32 @@ func TestElasticRing_Cap(t *testing.T) {
 func TestElasticRing_Bytes(t *testing.T) {
 	tests := []struct {
 		name  string
-		setup func() *ElasticRing
+		setup func(t *testing.T) *ElasticRing
 		want  []byte
 	}{
 		{
 			name: "after_write",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hello"))
+				mustElasticRingWrite(t, er, []byte("hello"))
 				return er
 			},
 			want: []byte("hello"),
 		},
 		{
 			name: "nil_ring",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				return &ElasticRing{}
 			},
 			want: nil,
 		},
 		{
 			name: "multiple_writes",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("A"))
-				er.Write([]byte("B"))
-				er.Write([]byte("C"))
+				mustElasticRingWrite(t, er, []byte("A"))
+				mustElasticRingWrite(t, er, []byte("B"))
+				mustElasticRingWrite(t, er, []byte("C"))
 				return er
 			},
 			want: []byte("ABC"),
@@ -696,7 +697,7 @@ func TestElasticRing_Bytes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			er := tt.setup()
+			er := tt.setup(t)
 			got := er.Bytes()
 			if !bytes.Equal(got, tt.want) {
 				t.Errorf("Bytes = %q, want %q", got, tt.want)
@@ -707,7 +708,7 @@ func TestElasticRing_Bytes(t *testing.T) {
 
 func TestElasticRing_Bytes_IsCopy(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 
 	result := er.Bytes()
 	result[0] = 'X' // modify returned slice
@@ -754,15 +755,40 @@ func TestElasticRing_ReadFrom_Empty(t *testing.T) {
 
 type errReader struct{}
 
+var errElasticRingRead = errors.New("read error")
+
 func (errReader) Read(p []byte) (int, error) {
-	return 0, errors.New("read error")
+	return 0, errElasticRingRead
 }
 
 func TestElasticRing_ReadFrom_Error(t *testing.T) {
 	er := &ElasticRing{}
-	_, err := er.ReadFrom(errReader{})
-	if err == nil {
-		t.Error("expected error from ReadFrom")
+	if n, err := er.ReadFrom(errReader{}); n != 0 || !errors.Is(err, errElasticRingRead) {
+		t.Fatalf("ReadFrom error result = (%d, %v), want (0, read error)", n, err)
+	}
+}
+
+type elasticPartialReader struct {
+	data []byte
+	err  error
+}
+
+func (r elasticPartialReader) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+func TestElasticRing_ReadFromPreservesBytesReturnedWithError(t *testing.T) {
+	er := &ElasticRing{}
+	data := []byte("partial payload")
+	readErr := errors.New("partial read")
+
+	n, err := er.ReadFrom(elasticPartialReader{data: data, err: readErr})
+	if n != int64(len(data)) || !errors.Is(err, readErr) {
+		t.Fatalf("ReadFrom = (%d, %v), want (%d, partial read)", n, err, len(data))
+	}
+	if !bytes.Equal(er.Bytes(), data) {
+		t.Fatalf("buffer after partial read = %q, want %q", er.Bytes(), data)
 	}
 }
 
@@ -796,7 +822,7 @@ func TestElasticRing_ReadFrom_LazyAlloc(t *testing.T) {
 
 func TestElasticRing_WriteTo(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 
 	var dst bytes.Buffer
 	n, err := er.WriteTo(&dst)
@@ -826,23 +852,27 @@ func TestElasticRing_WriteTo_NilRing(t *testing.T) {
 
 type errWriter struct{}
 
+var errElasticRingWrite = errors.New("write error")
+
 func (errWriter) Write(p []byte) (int, error) {
-	return 0, errors.New("write error")
+	return 0, errElasticRingWrite
 }
 
 func TestElasticRing_WriteTo_Error(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("data"))
+	mustElasticRingWrite(t, er, []byte("data"))
 
-	_, err := er.WriteTo(errWriter{})
-	if err == nil {
-		t.Error("expected error from WriteTo")
+	if n, err := er.WriteTo(errWriter{}); n != 0 || !errors.Is(err, errElasticRingWrite) {
+		t.Fatalf("WriteTo error result = (%d, %v), want (0, write error)", n, err)
+	}
+	if !bytes.Equal(er.Bytes(), []byte("data")) {
+		t.Fatalf("buffer after writer error = %q, want original data", er.Bytes())
 	}
 }
 
 func TestElasticRing_WriteTo_PoolReturn(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 
 	var dst bytes.Buffer
 	er.WriteTo(&dst)
@@ -865,7 +895,7 @@ func TestElasticRing_IsFull(t *testing.T) {
 	}
 
 	// After write but not full
-	er.Write([]byte("hi"))
+	mustElasticRingWrite(t, er, []byte("hi"))
 	if er.IsFull() {
 		t.Error("partial buffer should not be full")
 	}
@@ -878,30 +908,30 @@ func TestElasticRing_IsFull(t *testing.T) {
 func TestElasticRing_IsEmpty(t *testing.T) {
 	tests := []struct {
 		name  string
-		setup func() *ElasticRing
+		setup func(t *testing.T) *ElasticRing
 		want  bool
 	}{
 		{
 			name: "nil_ring",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				return &ElasticRing{}
 			},
 			want: true,
 		},
 		{
 			name: "after_write",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hi"))
+				mustElasticRingWrite(t, er, []byte("hi"))
 				return er
 			},
 			want: false,
 		},
 		{
 			name: "after_reset",
-			setup: func() *ElasticRing {
+			setup: func(t *testing.T) *ElasticRing {
 				er := &ElasticRing{}
-				er.Write([]byte("hi"))
+				mustElasticRingWrite(t, er, []byte("hi"))
 				er.Reset()
 				return er
 			},
@@ -910,7 +940,7 @@ func TestElasticRing_IsEmpty(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			er := tt.setup()
+			er := tt.setup(t)
 			if got := er.IsEmpty(); got != tt.want {
 				t.Errorf("IsEmpty = %v, want %v", got, tt.want)
 			}
@@ -924,7 +954,7 @@ func TestElasticRing_IsEmpty(t *testing.T) {
 
 func TestElasticRing_Reset(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("hello"))
+	mustElasticRingWrite(t, er, []byte("hello"))
 	er.Reset()
 
 	if !er.IsEmpty() {
@@ -946,9 +976,9 @@ func TestElasticRing_Reset_NilRing(t *testing.T) {
 
 func TestElasticRing_Reset_Reuse(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("old"))
+	mustElasticRingWrite(t, er, []byte("old"))
 	er.Reset()
-	er.Write([]byte("new"))
+	mustElasticRingWrite(t, er, []byte("new"))
 
 	if !bytes.Equal(er.Bytes(), []byte("new")) {
 		t.Errorf("Bytes = %q, want new", er.Bytes())
@@ -957,7 +987,7 @@ func TestElasticRing_Reset_Reuse(t *testing.T) {
 
 func TestElasticRing_Reset_Double(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("data"))
+	mustElasticRingWrite(t, er, []byte("data"))
 	er.Reset()
 	er.Reset() // should not panic
 }
@@ -970,13 +1000,13 @@ func TestElasticRing_Workflow_WriteRead(t *testing.T) {
 	er := &ElasticRing{}
 	data := []byte("hello world")
 
-	n, _ := er.Write(data)
+	n := mustElasticRingWrite(t, er, data)
 	if n != len(data) {
 		t.Fatalf("Write n = %d, want %d", n, len(data))
 	}
 
 	buf := make([]byte, 20)
-	n, _ = er.Read(buf)
+	n = mustElasticRingRead(t, er, buf)
 	if n != len(data) {
 		t.Fatalf("Read n = %d, want %d", n, len(data))
 	}
@@ -989,12 +1019,12 @@ func TestElasticRing_Workflow_PoolReuse(t *testing.T) {
 	er := &ElasticRing{}
 
 	// First use
-	er.Write([]byte("first"))
+	mustElasticRingWrite(t, er, []byte("first"))
 	buf := make([]byte, 10)
-	er.Read(buf) // drains buffer, returns to pool
+	mustElasticRingRead(t, er, buf) // drains buffer, returns to pool
 
 	// Second use should get buffer from pool
-	er.Write([]byte("second"))
+	mustElasticRingWrite(t, er, []byte("second"))
 	if er.Buffered() != 6 {
 		t.Errorf("Buffered = %d, want 6", er.Buffered())
 	}
@@ -1002,22 +1032,23 @@ func TestElasticRing_Workflow_PoolReuse(t *testing.T) {
 
 func TestElasticRing_Workflow_MixedOps(t *testing.T) {
 	er := &ElasticRing{}
-	er.Write([]byte("ABCDEFGH"))
+	mustElasticRingWrite(t, er, []byte("ABCDEFGH"))
 
 	// Peek
-	head, _ := er.Peek(3)
-	if string(head) != "ABC" {
-		t.Errorf("Peek = %q, want ABC", head)
+	head, tail := er.Peek(3)
+	if string(head) != "ABC" || tail != nil {
+		t.Errorf("Peek = %q, %q; want ABC, nil", head, tail)
 	}
 
 	// Discard
-	er.Discard(2) // skip AB
+	if discarded := mustElasticRingDiscard(t, er, 2); discarded != 2 {
+		t.Fatalf("Discard(2) = %d, want 2", discarded)
+	}
 
 	// Read
 	buf := make([]byte, 3)
-	er.Read(buf) // read CDE
-	if string(buf) != "CDE" {
-		t.Errorf("Read = %q, want CDE", buf)
+	if n := mustElasticRingRead(t, er, buf); n != len(buf) || string(buf) != "CDE" {
+		t.Errorf("Read = (%d, %q), want (3, CDE)", n, buf)
 	}
 }
 

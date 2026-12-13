@@ -25,17 +25,16 @@ var _ io.WriterTo = (*RingBuffer)(nil)
 
 func TestRing_NewRing(t *testing.T) {
 	tests := []struct {
-		name     string
-		cap      int
-		wantCap  int
-		wantDiff int // min diff from cap if exact match not expected
+		name    string
+		cap     int
+		wantCap int
 	}{
-		{"valid_1024", 1024, 1024, 0},
-		{"round_up_100", 100, 128, 0},
-		{"zero", 0, 0, 0}, // returns empty struct with 0 capacity
-		{"min_1", 1, 2, 0},
-		{"large_4096", 4096, 4096, 0},
-		{"non_power_2_large", 4097, 8192, 0},
+		{name: "power of two", cap: 1024, wantCap: 1024},
+		{name: "rounds up", cap: 100, wantCap: 128},
+		{name: "zero capacity", cap: 0, wantCap: 0},
+		{name: "minimum capacity", cap: 1, wantCap: 2},
+		{name: "large power of two", cap: 4096, wantCap: 4096},
+		{name: "large non-power of two", cap: 4097, wantCap: 8192},
 	}
 
 	for _, tt := range tests {
@@ -44,7 +43,7 @@ func TestRing_NewRing(t *testing.T) {
 			if rb.Cap() != tt.wantCap {
 				t.Errorf("NewRing(%d) Cap = %d; want %d", tt.cap, rb.Cap(), tt.wantCap)
 			}
-			if tt.wantCap > 0 && rb.Bytes() != nil {
+			if rb.Bytes() != nil {
 				t.Error("NewRing expected empty buffer")
 			}
 			if rb.Buffered() != 0 {
@@ -96,25 +95,20 @@ func TestRing_Write(t *testing.T) {
 	t.Run("wrap_around", func(t *testing.T) {
 		rb := NewRing(16) // Cap 16
 		// Advance writePos to 14: write 14 bytes
-		_, _ = rb.Write(make([]byte, 14))
+		mustRingWrite(t, rb, make([]byte, 14))
 		// Advance readPos to 10: read 10 bytes
-		_, _ = rb.Read(make([]byte, 10))
+		mustRingRead(t, rb, 10)
 		// Now: writePos=14, readPos=10, buffered=4, available=12
 		// Write 6 bytes: should wrap (2 at end, 4 at start)
 		data := []byte("123456")
-		n, err := rb.Write(data)
-		if err != nil {
-			t.Errorf("Write() error = %v", err)
-		}
-		if n != 6 {
-			t.Errorf("Write() n = %d; want 6", n)
+		if n, err := rb.Write(data); err != nil || n != len(data) {
+			t.Fatalf("Write() = (%d, %v), want (%d, nil)", n, err, len(data))
 		}
 		if rb.Buffered() != 10 { // 4 existing + 6 new
 			t.Errorf("Buffered() = %d; want 10", rb.Buffered())
 		}
 		// Verify content
-		out := make([]byte, 10)
-		_, _ = rb.Read(out)
+		out := mustRingRead(t, rb, 10)
 		// previous 4 bytes were 0s, next 6 are "123456"
 		expected := append(make([]byte, 4), []byte("123456")...)
 		if !bytes.Equal(out, expected) {
@@ -145,21 +139,23 @@ func TestRing_Write(t *testing.T) {
 		// Verify data is correctly realigned after grow when wrapped
 		rb := NewRing(16)
 		// Write 10
-		_, _ = rb.Write(make([]byte, 10))
+		mustRingWrite(t, rb, make([]byte, 10))
 		// Read 5 -> readPos=5, writePos=10
-		_, _ = rb.Read(make([]byte, 5))
-		// Write 8 -> wraps: 6 at end (10->16), 2 at start (0->2)
-		// Buffer state: [x x 0 0 0 - - - - - 0 0 0 0 0 0] (x=new, 0=old, -=read)
-		_, _ = rb.Write(make([]byte, 8))
+		mustRingRead(t, rb, 5)
+		// Write 8 -> wraps: 6 at end (10->16), 2 at start (0->2).
+		mustRingWrite(t, rb, make([]byte, 8))
 
 		// Now force grow by writing more than available
 		// Buffered=13, Cap=16, Free=3. Write 10 -> requires grow
 		pattern := []byte("0123456789")
-		_, _ = rb.Write(pattern)
+		mustRingWrite(t, rb, pattern)
 
 		// Check integration
 		out := make([]byte, rb.Buffered())
-		n, _ := rb.Read(out)
+		n, err := rb.Read(out)
+		if err != nil {
+			t.Fatalf("Read() error = %v", err)
+		}
 		if n != 23 { // 5 (old remaining) + 8 (prev write) + 10 (new)
 			t.Errorf("Read() n = %d; want 23", n)
 		}
@@ -180,7 +176,9 @@ func TestRing_WriteString(t *testing.T) {
 		t.Errorf("WriteString() n = %d; want 5", n)
 	}
 	b := make([]byte, 5)
-	rb.Read(b)
+	if n, err := rb.Read(b); err != nil || n != len(b) {
+		t.Fatalf("Read() = (%d, %v), want (%d, nil)", n, err, len(b))
+	}
 	if string(b) != "hello" {
 		t.Errorf("Read() got %q; want %q", b, "hello")
 	}
@@ -196,7 +194,10 @@ func TestRing_WriteByte(t *testing.T) {
 		if rb.Buffered() != 1 {
 			t.Errorf("Buffered() = %d; want 1", rb.Buffered())
 		}
-		b, _ := rb.ReadByte()
+		b, err := rb.ReadByte()
+		if err != nil {
+			t.Fatalf("ReadByte() error = %v", err)
+		}
 		if b != 'A' {
 			t.Errorf("ReadByte() = %c; want 'A'", b)
 		}
@@ -204,8 +205,8 @@ func TestRing_WriteByte(t *testing.T) {
 
 	t.Run("grow", func(t *testing.T) {
 		rb := NewRing(2)
-		_ = rb.WriteByte('A')
-		_ = rb.WriteByte('B')
+		mustRingWriteByte(t, rb, 'A')
+		mustRingWriteByte(t, rb, 'B')
 		// Full now. Next write should grow.
 		err := rb.WriteByte('C')
 		if err != nil {
@@ -240,7 +241,7 @@ func TestRing_Read(t *testing.T) {
 
 	t.Run("happy_path", func(t *testing.T) {
 		rb := NewRing(1024)
-		_, _ = rb.WriteString("hello")
+		mustRingWriteString(t, rb, "hello")
 		buf := make([]byte, 10)
 		n, err := rb.Read(buf)
 		if err != nil {
@@ -256,9 +257,12 @@ func TestRing_Read(t *testing.T) {
 
 	t.Run("partial_read", func(t *testing.T) {
 		rb := NewRing(1024)
-		_, _ = rb.WriteString("hello world")
+		mustRingWriteString(t, rb, "hello world")
 		buf := make([]byte, 5)
-		n, _ := rb.Read(buf)
+		n, err := rb.Read(buf)
+		if err != nil {
+			t.Fatalf("Read() error = %v", err)
+		}
 		if n != 5 {
 			t.Errorf("Read() n = %d; want 5", n)
 		}
@@ -272,31 +276,24 @@ func TestRing_Read(t *testing.T) {
 
 	t.Run("wrap_around", func(t *testing.T) {
 		rb := NewRing(16)
-		// Move to wrap state
-		rb.writePos = 14
-		rb.readPos = 14
-		// Write "ABCDEF" -> 14,15='A','B', 0,1,2,3='C','D','E','F'
-		// Note: manually setting Pos is risky, better to use public API
-		rb.Reset()
-		_, _ = rb.Write(make([]byte, 14))
-		_, _ = rb.Read(make([]byte, 14))
-		// Now empty, readPos=14, writePos=14
-
-		_, _ = rb.WriteString("ABCDEF")
+		mustRingWrite(t, rb, make([]byte, 14))
+		mustRingRead(t, rb, 10)
+		mustRingWriteString(t, rb, "ABCDEF")
 
 		buf := make([]byte, 10)
-		n, _ := rb.Read(buf)
-		if n != 6 {
-			t.Errorf("Read() n = %d; want 6", n)
+		n, err := rb.Read(buf)
+		if err != nil {
+			t.Fatalf("Read() error = %v", err)
 		}
-		if string(buf[:n]) != "ABCDEF" {
-			t.Errorf("Read() got %q; want %q", buf[:n], "ABCDEF")
+		want := append(make([]byte, 4), []byte("ABCDEF")...)
+		if n != len(want) || !bytes.Equal(buf[:n], want) {
+			t.Fatalf("Read() = (%d, %q); want (%d, %q)", n, buf[:n], len(want), want)
 		}
 	})
 
 	t.Run("nil_dest", func(t *testing.T) {
 		rb := NewRing(10)
-		_, _ = rb.WriteString("foo")
+		mustRingWriteString(t, rb, "foo")
 		n, err := rb.Read(nil)
 		if n != 0 || err != nil {
 			t.Errorf("Read(nil) = %d, %v; want 0, nil", n, err)
@@ -307,7 +304,7 @@ func TestRing_Read(t *testing.T) {
 func TestRing_ReadByte(t *testing.T) {
 	t.Run("happy_path", func(t *testing.T) {
 		rb := NewRing(10)
-		_ = rb.WriteByte('X')
+		mustRingWriteByte(t, rb, 'X')
 		b, err := rb.ReadByte()
 		if err != nil {
 			t.Errorf("ReadByte() error = %v", err)
@@ -330,7 +327,7 @@ func TestRing_ReadByte(t *testing.T) {
 func TestRing_Peek(t *testing.T) {
 	t.Run("simple", func(t *testing.T) {
 		rb := NewRing(1024)
-		_, _ = rb.WriteString("hello world")
+		mustRingWriteString(t, rb, "hello world")
 
 		head, tail := rb.Peek(5)
 		if string(head) != "hello" || tail != nil {
@@ -346,19 +343,19 @@ func TestRing_Peek(t *testing.T) {
 		rb := NewRing(16)
 		// Write 13 bytes, read 12 Bytes. Leaves 1 byte at index 12. readPos=12.
 		// writing 8 bytes will wrap: 3 at end (13-15), 5 at start (0-4).
-		_, _ = rb.Write(make([]byte, 13))
-		_, _ = rb.Read(make([]byte, 12))
+		mustRingWrite(t, rb, make([]byte, 13))
+		mustRingRead(t, rb, 12)
 
 		msg := "ABCDEFGH"
-		_, _ = rb.WriteString(msg)
+		mustRingWriteString(t, rb, msg)
 
 		// Total buffered: 1 (old) + 8 (new) = 9.
 		// Head: index 12..15 = 1 (old) + 3 ("ABC").
 		// Tail: index 0..4 = 5 ("DEFGH").
 		head, tail := rb.Peek(9)
 
-		if len(head) != 4 {
-			t.Errorf("Peek head len = %d; want 4", len(head))
+		if len(head) != 4 || head[0] != 0 {
+			t.Errorf("Peek head = %v; want one old zero followed by ABC", head)
 		}
 		if !bytes.Equal(head[1:], []byte("ABC")) {
 			t.Errorf("Peek head[1:] = %q; want ABC", head[1:])
@@ -367,11 +364,15 @@ func TestRing_Peek(t *testing.T) {
 		if string(tail) != "DEFGH" {
 			t.Errorf("Peek tail = %q; want DEFGH", tail)
 		}
+		want := append([]byte{0}, []byte("ABCDEFGH")...)
+		if got := append(append([]byte(nil), head...), tail...); !bytes.Equal(got, want) {
+			t.Fatalf("Peek() = %q; want %q", got, want)
+		}
 	})
 
 	t.Run("peek_all_zero", func(t *testing.T) {
 		rb := NewRing(10)
-		_, _ = rb.WriteString("foo")
+		mustRingWriteString(t, rb, "foo")
 		head, tail := rb.Peek(0)
 		if string(head) != "foo" || tail != nil {
 			t.Errorf("Peek(0) = %q, %v; want %q, nil", head, tail, "foo")
@@ -380,11 +381,11 @@ func TestRing_Peek(t *testing.T) {
 
 	t.Run("peek_too_much", func(t *testing.T) {
 		rb := NewRing(10)
-		_, _ = rb.WriteString("foo")
+		mustRingWriteString(t, rb, "foo")
 
-		head, _ := rb.Peek(100)
-		if string(head) != "foo" {
-			t.Errorf("Peek(100) = %q; want %q", head, "foo")
+		head, tail := rb.Peek(100)
+		if string(head) != "foo" || tail != nil {
+			t.Errorf("Peek(100) = %q, %v; want %q, nil", head, tail, "foo")
 		}
 	})
 
@@ -404,15 +405,18 @@ func TestRing_Peek(t *testing.T) {
 func TestRing_Discard(t *testing.T) {
 	t.Run("simple", func(t *testing.T) {
 		rb := NewRing(100)
-		_, _ = rb.WriteString("hello world")
+		mustRingWriteString(t, rb, "hello world")
 		n, err := rb.Discard(5)
 		if err != nil {
-			t.Errorf("Discard() error = %v", err)
+			t.Fatalf("Discard() error = %v", err)
 		}
 		if n != 5 {
 			t.Errorf("Discard() n = %d; want 5", n)
 		}
-		rest, _ := rb.ReadByte()
+		rest, err := rb.ReadByte()
+		if err != nil {
+			t.Fatalf("ReadByte() error = %v", err)
+		}
 		if rest != ' ' { // " " is next
 			t.Errorf("Next byte after Discard = %c; want ' '", rest)
 		}
@@ -420,18 +424,18 @@ func TestRing_Discard(t *testing.T) {
 
 	t.Run("zero", func(t *testing.T) {
 		rb := NewRing(10)
-		n, _ := rb.Discard(0)
-		if n != 0 {
-			t.Errorf("Discard(0) = %d; want 0", n)
+		n, err := rb.Discard(0)
+		if n != 0 || err != nil {
+			t.Errorf("Discard(0) = (%d, %v); want (0, nil)", n, err)
 		}
 	})
 
 	t.Run("all", func(t *testing.T) {
 		rb := NewRing(10)
-		_, _ = rb.WriteString("foo")
-		n, _ := rb.Discard(3)
-		if n != 3 {
-			t.Errorf("Discard(3) = %d; want 3", n)
+		mustRingWriteString(t, rb, "foo")
+		n, err := rb.Discard(3)
+		if n != 3 || err != nil {
+			t.Errorf("Discard(3) = (%d, %v); want (3, nil)", n, err)
 		}
 		if !rb.IsEmpty() {
 			t.Error("Buffer should be empty after Discard(all)")
@@ -440,10 +444,10 @@ func TestRing_Discard(t *testing.T) {
 
 	t.Run("overflow", func(t *testing.T) {
 		rb := NewRing(10)
-		_, _ = rb.WriteString("foo")
-		n, _ := rb.Discard(100)
-		if n != 3 {
-			t.Errorf("Discard(100) = %d; want 3 (buffered)", n)
+		mustRingWriteString(t, rb, "foo")
+		n, err := rb.Discard(100)
+		if n != 3 || err != nil {
+			t.Errorf("Discard(100) = (%d, %v); want (3, nil)", n, err)
 		}
 		if !rb.IsEmpty() {
 			t.Error("Buffer should be empty after Discard(overflow)")
@@ -491,7 +495,7 @@ func TestRing_ReadFrom(t *testing.T) {
 func TestRing_WriteTo(t *testing.T) {
 	t.Run("happy_path", func(t *testing.T) {
 		rb := NewRing(100)
-		_, _ = rb.WriteString("hello world")
+		mustRingWriteString(t, rb, "hello world")
 
 		var dest bytes.Buffer
 		n, err := rb.WriteTo(&dest)
@@ -511,25 +515,20 @@ func TestRing_WriteTo(t *testing.T) {
 
 	t.Run("wrap_around", func(t *testing.T) {
 		rb := NewRing(16)
-		// Setup wrap: 12 bytes buffer, partial wrapping
-		rb.writePos = 12
-		rb.readPos = 12 // reset logic via public API simulation
-		rb.Reset()
-		_, _ = rb.Write(make([]byte, 12))
-		_, _ = rb.Read(make([]byte, 12))
-
-		_, _ = rb.WriteString("ABCDEFGH") // wrap: ABCD (end), EFGH (start)
+		mustRingWriteString(t, rb, "abcdefghijklm")
+		mustRingRead(t, rb, 12)
+		mustRingWriteString(t, rb, "ABCDEFGH")
 
 		var dest bytes.Buffer
 		n, err := rb.WriteTo(&dest)
 		if err != nil {
 			t.Errorf("WriteTo() error = %v", err)
 		}
-		if n != 8 {
-			t.Errorf("WriteTo() n = %d; want 8", n)
+		if n != 9 {
+			t.Errorf("WriteTo() n = %d; want 9", n)
 		}
-		if dest.String() != "ABCDEFGH" {
-			t.Errorf("WriteTo output = %q; want %q", dest.String(), "ABCDEFGH")
+		if dest.String() != "mABCDEFGH" {
+			t.Errorf("WriteTo output = %q; want %q", dest.String(), "mABCDEFGH")
 		}
 	})
 
@@ -557,12 +556,12 @@ func TestRing_StateChecks(t *testing.T) {
 		t.Error("New ring should not be full")
 	}
 
-	_, _ = rb.WriteString("1234")
+	mustRingWriteString(t, rb, "1234")
 	if rb.IsEmpty() || rb.IsFull() {
 		t.Error("Partial ring should be neither empty nor full")
 	}
 
-	_, _ = rb.WriteString("5678")
+	mustRingWriteString(t, rb, "5678")
 	// Note: Write exceeding capacity triggers grow, so it won't be full in sense of "cannot write".
 	// But let's check IsFull logic if we filled it exactly to capacity (if it didn't grow).
 	// With auto-grow, IsFull is transient.
@@ -574,7 +573,7 @@ func TestRing_StateChecks(t *testing.T) {
 	// Let's create a new ring and fill exactly.
 	rb = NewRing(8)
 	// Write 8 bytes. freeSpace=8. dataLen=8. 8 > 8 is False. No grow.
-	_, _ = rb.Write(make([]byte, 8))
+	mustRingWrite(t, rb, make([]byte, 8))
 
 	if !rb.IsFull() {
 		t.Error("Filled ring should be IsFull()")
@@ -594,7 +593,7 @@ func TestRing_StateChecks(t *testing.T) {
 
 func TestRing_Bytes(t *testing.T) {
 	rb := NewRing(16)
-	_, _ = rb.WriteString("hello")
+	mustRingWriteString(t, rb, "hello")
 
 	b := rb.Bytes()
 	if string(b) != "hello" {
@@ -603,8 +602,8 @@ func TestRing_Bytes(t *testing.T) {
 
 	// Ensure copy
 	b[0] = 'X'
-	head, _ := rb.Peek(5)
-	if string(head) == "Xello" {
+	head, tail := rb.Peek(5)
+	if string(head) == "Xello" || tail != nil {
 		t.Error("Bytes() returned reference, not copy")
 	}
 }
@@ -641,7 +640,7 @@ func TestRingWrappedViewsAndWriterDrainPreserveFIFOOrder(t *testing.T) {
 	}
 }
 
-func TestRingReadFromAppendsInWrappedFreeSpaceAndKeepsUnreadDataOnWriterError(t *testing.T) {
+func TestRingReadFromAppendsInWrappedFreeSpace(t *testing.T) {
 	rb := NewRing(1024)
 	initial := bytes.Repeat([]byte("a"), 1000)
 	if _, err := rb.Write(initial); err != nil {
@@ -665,10 +664,16 @@ func TestRingReadFromAppendsInWrappedFreeSpaceAndKeepsUnreadDataOnWriterError(t 
 		t.Fatalf("FIFO data after ReadFrom = (%d, %v, %q), want %q", n, err, got, want)
 	}
 
-	rb = NewRing(8)
-	_, _ = rb.WriteString("abcdef")
-	_, _ = rb.Read(make([]byte, 4))
-	_, _ = rb.WriteString("ghij")
+	if !rb.IsEmpty() {
+		t.Fatal("ReadFull did not consume the buffered data")
+	}
+}
+
+func TestRingWriteToPreservesUnreadDataAfterWriterError(t *testing.T) {
+	rb := NewRing(8)
+	mustRingWriteString(t, rb, "abcdef")
+	mustRingRead(t, rb, 4)
+	mustRingWriteString(t, rb, "ghij")
 	writer := &limitedErrorWriter{limit: 2, err: io.ErrShortWrite}
 	if n, err := rb.WriteTo(writer); n != 2 || !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("partial wrapped WriteTo = (%d, %v), want short write", n, err)
@@ -677,6 +682,36 @@ func TestRingReadFromAppendsInWrappedFreeSpaceAndKeepsUnreadDataOnWriterError(t 
 	if n, err := io.ReadFull(rb, remaining); err != nil || n != 4 || string(remaining) != "ghij" {
 		t.Fatalf("unwritten suffix = (%d, %v, %q), want ghij", n, err, remaining)
 	}
+}
+
+func mustRingWrite(t *testing.T, rb *RingBuffer, data []byte) {
+	t.Helper()
+	if n, err := rb.Write(data); err != nil || n != len(data) {
+		t.Fatalf("Write(%d bytes) = (%d, %v), want (%d, nil)", len(data), n, err, len(data))
+	}
+}
+
+func mustRingWriteString(t *testing.T, rb *RingBuffer, data string) {
+	t.Helper()
+	if n, err := rb.WriteString(data); err != nil || n != len(data) {
+		t.Fatalf("WriteString(%q) = (%d, %v), want (%d, nil)", data, n, err, len(data))
+	}
+}
+
+func mustRingWriteByte(t *testing.T, rb *RingBuffer, value byte) {
+	t.Helper()
+	if err := rb.WriteByte(value); err != nil {
+		t.Fatalf("WriteByte(%q) error = %v", value, err)
+	}
+}
+
+func mustRingRead(t *testing.T, rb *RingBuffer, size int) []byte {
+	t.Helper()
+	data := make([]byte, size)
+	if n, err := rb.Read(data); err != nil || n != size {
+		t.Fatalf("Read(%d bytes) = (%d, %v), want (%d, nil)", size, n, err, size)
+	}
+	return data
 }
 
 type limitedErrorWriter struct {

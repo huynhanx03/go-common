@@ -38,7 +38,7 @@ func TestProcessPreservesStreamsAndStopsAfterRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(ctx)
+	defer r.Shutdown(ctx)
 	done := make(chan []consumer.Result, 1)
 	go func() {
 		done <- r.Process(ctx, []consumer.Message{
@@ -88,7 +88,7 @@ func TestProcessBackpressure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer r.Close(ctx)
+			defer r.Shutdown(ctx)
 			active := make(chan []consumer.Result, 1)
 			go func() { active <- r.Process(ctx, []consumer.Message{{ID: "active"}}) }()
 			<-started
@@ -137,7 +137,7 @@ func TestQueueRejectionPreservesEarlierAcceptedMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(ctx)
+	defer r.Shutdown(ctx)
 	active := make(chan []consumer.Result, 1)
 	go func() { active <- r.Process(ctx, []consumer.Message{{ID: "active"}}) }()
 	<-started
@@ -169,7 +169,7 @@ func TestCancellationDoesNotExposeCallerBuffersToRunningHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(context.Background())
+	defer r.Shutdown(context.Background())
 	message := consumer.Message{Key: []byte("key"), Value: []byte("original"), Headers: []consumer.Header{{Key: "custom", Value: []byte("header")}}}
 	done := make(chan []consumer.Result, 1)
 	go func() { done <- r.Process(ctx, []consumer.Message{message}) }()
@@ -224,7 +224,7 @@ func TestCanceledFollowerReleasesCapacityWithoutBypassingActivePredecessor(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { close(release); _ = r.Close(context.Background()) }()
+	defer func() { close(release); _ = r.Shutdown(context.Background()) }()
 	groupCtx, stop := context.WithCancel(ctx)
 	done := make(chan []consumer.Result, 1)
 	go func() {
@@ -259,7 +259,7 @@ func TestBatchFlushesForBackpressureBeforeItsGatheringDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(context.Background())
+	defer r.Shutdown(context.Background())
 	results := r.Process(ctx, []consumer.Message{{ID: "one"}, {ID: "two"}, {ID: "three"}})
 	for _, result := range results {
 		if result.Outcome != consumer.Success {
@@ -290,7 +290,7 @@ func TestPriorityMakesProgressForOldestReadyMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(ctx)
+	defer r.Shutdown(ctx)
 	active := make(chan []consumer.Result, 1)
 	go func() { active <- r.Process(ctx, []consumer.Message{{ID: "active"}}) }()
 	<-started
@@ -320,7 +320,7 @@ func TestBatchReturnsPartialResultsAndPreservesOrdering(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer r.Close(ctx)
+		defer r.Shutdown(ctx)
 		results := r.Process(ctx, []consumer.Message{{ID: "one"}, {ID: "two"}, {ID: "three"}})
 		if !reflect.DeepEqual(sizes, []int{3}) || results[0].Outcome != consumer.Success ||
 			!errors.Is(results[1].Err, failure) || results[2].Outcome != consumer.DeadLetter {
@@ -347,7 +347,7 @@ func TestBatchReturnsPartialResultsAndPreservesOrdering(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer r.Close(ctx)
+		defer r.Shutdown(ctx)
 		results := r.Process(ctx, []consumer.Message{{ID: "a0", Stream: "a"}, {ID: "a1", Stream: "a"}, {ID: "b0", Stream: "b"}})
 		for _, result := range results {
 			if result.Outcome != consumer.Success {
@@ -381,7 +381,7 @@ func TestBatchContainsHandlerFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer r.Close(context.Background())
+			defer r.Shutdown(context.Background())
 			results := r.Process(context.Background(), []consumer.Message{{ID: "message"}})
 			if results[0].Outcome != consumer.Retry || !errors.Is(results[0].Err, test.want) {
 				t.Fatalf("unexpected result %+v", results[0])
@@ -398,13 +398,13 @@ func TestProcessEmptyWindowDoesNotInvokeHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(context.Background())
+	defer r.Shutdown(context.Background())
 	if results := r.Process(context.Background(), nil); len(results) != 0 {
 		t.Fatalf("empty window returned results: %+v", results)
 	}
 }
 
-func TestCloseCancelsQueuedWorkWithoutRunningIt(t *testing.T) {
+func TestShutdownCancelsQueuedWorkWithoutRunningIt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	started, activeCanceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -426,7 +426,7 @@ func TestCloseCancelsQueuedWorkWithoutRunningIt(t *testing.T) {
 	}
 	defer func() {
 		releaseWork()
-		_ = r.Close(context.Background())
+		_ = r.Shutdown(context.Background())
 	}()
 	active := make(chan []consumer.Result, 1)
 	go func() { active <- r.Process(ctx, []consumer.Message{{ID: "active"}}) }()
@@ -440,8 +440,8 @@ func TestCloseCancelsQueuedWorkWithoutRunningIt(t *testing.T) {
 	waitQueued(t, ctx, r, 1)
 	closeCtx, stop := context.WithCancel(ctx)
 	stop()
-	if err := r.Close(closeCtx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Close() = %v", err)
+	if err := r.Shutdown(closeCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Shutdown() = %v", err)
 	}
 	select {
 	case <-activeCanceled:
@@ -457,7 +457,7 @@ func TestCloseCancelsQueuedWorkWithoutRunningIt(t *testing.T) {
 	}
 }
 
-func TestCloseDrainsAndCancelsOnDeadline(t *testing.T) {
+func TestShutdownDrainsAndCancelsOnDeadline(t *testing.T) {
 	for _, abort := range []bool{false, true} {
 		t.Run(map[bool]string{false: "drain", true: "deadline"}[abort], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -481,13 +481,13 @@ func TestCloseDrainsAndCancelsOnDeadline(t *testing.T) {
 			if abort {
 				closeCtx, closeCancel := context.WithCancel(ctx)
 				closeCancel()
-				if err := r.Close(closeCtx); !errors.Is(err, context.Canceled) {
-					t.Fatalf("close: %v", err)
+				if err := r.Shutdown(closeCtx); !errors.Is(err, context.Canceled) {
+					t.Fatalf("shutdown: %v", err)
 				}
 			} else {
 				close(release)
 			}
-			if err := r.Close(ctx); err != nil {
+			if err := r.Shutdown(ctx); err != nil {
 				t.Fatal(err)
 			}
 			results := <-done

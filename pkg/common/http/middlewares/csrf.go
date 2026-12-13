@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 	"github.com/huynhanx03/go-common/pkg/common/apperr"
 	"github.com/huynhanx03/go-common/pkg/common/http/response"
 )
@@ -78,10 +79,8 @@ func validHTTPToken(value string) bool {
 	}
 	for index := 0; index < len(value); index++ {
 		character := value[index]
-		if (character >= 'a' && character <= 'z') ||
-			(character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') ||
-			strings.ContainsRune("!#$%&'*+-.^_`|~", rune(character)) {
+		if commonbytes.IsASCIINameByte(character) ||
+			strings.ContainsRune("!#$%&'*+^`|~", rune(character)) {
 			continue
 		}
 		return false

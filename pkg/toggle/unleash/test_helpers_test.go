@@ -52,7 +52,7 @@ func newClient(t *testing.T, source toggle.Source, scope toggle.Scope, interval 
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if err := c.Close(ctx); err != nil {
+		if err := c.Shutdown(ctx); err != nil {
 			t.Error(err)
 		}
 	})

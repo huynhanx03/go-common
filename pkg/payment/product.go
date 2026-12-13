@@ -1,6 +1,10 @@
 package payment
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/huynhanx03/go-common/pkg/money"
+)
 
 // Product is the neutral projection of a sellable product in the provider's
 // catalog.
@@ -44,9 +48,9 @@ type Price struct {
 	ProductRef      string
 	Active          bool
 	Type            PriceType
-	UnitAmount      Money
+	UnitAmount      money.Money
 	TaxBehavior     TaxBehavior
-	CurrencyOptions map[string]Money
+	CurrencyOptions map[string]money.Money
 	Metadata        map[string]string
 	Recurring       *PriceRecurrence
 }
@@ -54,12 +58,12 @@ type Price struct {
 // AmountFor resolves the price in the given currency: the base UnitAmount when
 // it matches, otherwise a CurrencyOptions entry. ok is false when the price is
 // not offered in that currency.
-func (p *Price) AmountFor(currency string) (Money, bool) {
+func (p *Price) AmountFor(currency string) (money.Money, bool) {
 	if p == nil {
-		return Money{}, false
+		return money.Money{}, false
 	}
 
-	if p.UnitAmount.SameCurrency(NewMoney(0, currency)) {
+	if p.UnitAmount.SameCurrency(money.New(0, currency)) {
 		return p.UnitAmount, true
 	}
 
@@ -69,7 +73,7 @@ func (p *Price) AmountFor(currency string) (Money, bool) {
 		}
 	}
 
-	return Money{}, false
+	return money.Money{}, false
 }
 
 // PriceRecurrence describes how a recurring price repeats.

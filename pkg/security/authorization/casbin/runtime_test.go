@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/huynhanx03/go-common/pkg/security/authentication"
 	"github.com/huynhanx03/go-common/pkg/security/authorization"
 	authcasbin "github.com/huynhanx03/go-common/pkg/security/authorization/casbin"
@@ -68,6 +71,30 @@ func TestRuntimeFailsClosedAndUsesClosedReasons(t *testing.T) {
 	}
 }
 
+func TestRuntimeTraceIdentifiesCasbinEvaluation(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	ctx, span := provider.Tracer("test").Start(context.Background(), "authorization.check")
+	runtime := newRuntime(t, snapshot(1, "read"))
+	decision, err := runtime.Authorize(ctx, request(fixedNow(), "read"))
+	span.End()
+	if err != nil || !decision.Allowed {
+		t.Fatalf("Authorize() = %+v, %v", decision, err)
+	}
+
+	for _, recorded := range exporter.GetSpans() {
+		if recorded.Name != "authorization.check" {
+			continue
+		}
+		for _, field := range recorded.Attributes {
+			if string(field.Key) == "authorization.engine" && field.Value.AsString() == "casbin" {
+				return
+			}
+		}
+	}
+	t.Fatalf("trace did not identify Casbin evaluation: %+v", exporter.GetSpans())
+}
+
 func TestPrepareDoesNotMutateAndPublishIsAtomic(t *testing.T) {
 	t.Parallel()
 
@@ -87,10 +114,15 @@ func TestPrepareDoesNotMutateAndPublishIsAtomic(t *testing.T) {
 	var stop atomic.Bool
 	var mixed atomic.Int64
 	var wait sync.WaitGroup
-	for range 16 {
+	const workers = 16
+	oldObserved := make(chan struct{}, workers)
+	newObserved := make(chan struct{}, workers)
+	for range workers {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			reportedOld := false
+			reportedNew := false
 			for !stop.Load() {
 				for _, action := range []string{"read", "write"} {
 					decision, authErr := runtime.Authorize(
@@ -121,16 +153,42 @@ func TestPrepareDoesNotMutateAndPublishIsAtomic(t *testing.T) {
 					if !valid {
 						mixed.Add(1)
 					}
+					if decision.Revision == 2 && !reportedNew {
+						newObserved <- struct{}{}
+						reportedNew = true
+					}
+				}
+				if !reportedOld {
+					oldObserved <- struct{}{}
+					reportedOld = true
 				}
 			}
 		}()
 	}
-	time.Sleep(5 * time.Millisecond)
+	defer func() {
+		stop.Store(true)
+		wait.Wait()
+	}()
+
+	waitForWorkers := func(observed <-chan struct{}, phase string) {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for range workers {
+			select {
+			case <-observed:
+			case <-timer.C:
+				t.Fatalf("not every worker observed %s revision", phase)
+			}
+		}
+	}
+	waitForWorkers(oldObserved, "the initial")
+
 	runtime.SetDesiredRevision(2)
 	if err := runtime.Publish(prepared); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(5 * time.Millisecond)
+	waitForWorkers(newObserved, "the published")
 	stop.Store(true)
 	wait.Wait()
 	if got := mixed.Load(); got != 0 {

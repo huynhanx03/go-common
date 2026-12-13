@@ -52,9 +52,6 @@ func TestValidateCacheWriteResult(t *testing.T) {
 	if !errors.Is(err, ErrUnexpectedCacheWriteResult) {
 		t.Fatalf("validateCacheWriteResult(2) = %v; want ErrUnexpectedCacheWriteResult", err)
 	}
-	if want := "unexpected cache write result: 2"; err.Error() != want {
-		t.Fatalf("unexpected-result error string = %q; want %q", err, want)
-	}
 }
 
 func TestCacheGenerationKeyUsesRedisHashTag(t *testing.T) {

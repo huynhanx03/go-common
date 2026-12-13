@@ -236,6 +236,12 @@ func TestBufconnCorrelationAuthenticationLoggingAndRecovery(t *testing.T) {
 				if fields["method"] != testUnaryMethod || fields["code"] != codes.OK.String() {
 					t.Fatalf("log fields = %+v", fields)
 				}
+				if duration, ok := fields["duration_ms"].(float64); !ok || duration < 0 {
+					t.Fatalf("duration_ms = %#v, want nonnegative numeric milliseconds", fields["duration_ms"])
+				}
+				if _, exists := fields["duration"]; exists {
+					t.Fatal("legacy duration field is present")
+				}
 			}
 		}
 		if !found {

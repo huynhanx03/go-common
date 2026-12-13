@@ -91,17 +91,17 @@ func newClient(ctx context.Context, config clientConfig) (core.Client, error) {
 	select {
 	case <-events.ready:
 		if err := ctx.Err(); err != nil {
-			c.startClose()
+			c.startShutdown()
 			return nil, err
 		}
 		return c, nil
 	case <-ctx.Done():
-		c.startClose()
+		c.startShutdown()
 		return nil, ctx.Err()
 	}
 }
 
-func (c *client) startClose() {
+func (c *client) startShutdown() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -115,13 +115,13 @@ func (c *client) startClose() {
 	}()
 }
 
-// Close stops refresh work and waits for the SDK to finish. A caller deadline
-// only stops that caller's wait; another Close can wait for the same cleanup.
-func (c *client) Close(ctx context.Context) error {
+// Shutdown stops refresh work and waits for the SDK to finish. A caller deadline
+// only stops that caller's wait; another Shutdown can wait for the same cleanup.
+func (c *client) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		return core.ErrInvalidContext
 	}
-	c.startClose()
+	c.startShutdown()
 	select {
 	case <-c.done:
 		return nil

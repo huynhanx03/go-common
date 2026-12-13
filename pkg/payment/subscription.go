@@ -1,6 +1,10 @@
 package payment
 
-import "time"
+import (
+	"time"
+
+	"github.com/huynhanx03/go-common/pkg/money"
+)
 
 // SubscriptionStatus mirrors the lifecycle a recurring subscription moves
 // through. Providers that report a status outside this set have it preserved
@@ -45,7 +49,7 @@ type SubscriptionItem struct {
 	Ref                string
 	PriceRef           string
 	ProductRef         string
-	UnitAmount         Money
+	UnitAmount         money.Money
 	CurrentPeriodStart *time.Time
 	CurrentPeriodEnd   *time.Time
 }

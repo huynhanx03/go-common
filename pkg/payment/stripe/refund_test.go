@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/payment"
 )
 
@@ -59,7 +61,7 @@ func TestRefundInFullSendsNoAmount(t *testing.T) {
 		t.Fatalf("status = %q", refund.Status)
 	}
 
-	if refund.Amount != payment.NewMoney(4900, "usd") {
+	if refund.Amount != money.New(4900, "usd") {
 		t.Fatalf("amount = %v", refund.Amount)
 	}
 }
@@ -89,7 +91,7 @@ func TestRefundAmountSendsAmount(t *testing.T) {
 
 	refund, appErr := provider.RefundAmount(context.Background(), &payment.PartialRefund{
 		PaymentIntentRef: "pi_1",
-		Amount:           payment.NewMoney(2000, "usd"),
+		Amount:           money.New(2000, "usd"),
 		Reason:           payment.RefundReasonRequestedByCustomer,
 		IdempotencyKey:   "refund:partial:1",
 	})
@@ -117,7 +119,7 @@ func TestRefundAmountRejectsNonPositiveAmount(t *testing.T) {
 
 	_, appErr := provider.RefundAmount(context.Background(), &payment.PartialRefund{
 		PaymentIntentRef: "pi_1",
-		Amount:           payment.NewMoney(0, "usd"),
+		Amount:           money.New(0, "usd"),
 	})
 	if appErr == nil {
 		t.Fatal("a non-positive partial refund amount must be rejected")

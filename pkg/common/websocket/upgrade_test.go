@@ -105,14 +105,20 @@ func dialHub(
 func waitForCondition(t *testing.T, condition func() bool) {
 	t.Helper()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	for {
 		if condition() {
 			return
 		}
-		time.Sleep(time.Millisecond)
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatal("condition was not satisfied before deadline")
+		}
 	}
-	t.Fatal("condition was not satisfied before deadline")
 }
 
 func TestUpgradeUsesExactOriginAndExplicitPrincipalResolution(t *testing.T) {

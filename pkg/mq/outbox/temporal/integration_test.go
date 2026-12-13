@@ -26,7 +26,7 @@ import (
 )
 
 func TestRelayAndTemporalPublisherDeliverySemantics(t *testing.T) {
-	server := containers.StartTemporal(t)
+	server := containers.TemporalForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	commonLogger := logger.Wrap(zap.NewNop())
@@ -36,7 +36,13 @@ func TestRelayAndTemporalPublisherDeliverySemantics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Dial() = %v", err)
 	}
-	defer temporalClient.Close()
+	t.Cleanup(func() {
+		shutdownContext, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutdownCancel()
+		if err := temporalClient.Shutdown(shutdownContext); err != nil {
+			t.Errorf("shut down Temporal client: %v", err)
+		}
+	})
 
 	var activityRuns atomic.Int32
 	instance, err := commontemporal.NewWorker(temporalClient, settings.TemporalWorker{
@@ -78,10 +84,10 @@ func TestRelayAndTemporalPublisherDeliverySemantics(t *testing.T) {
 		runTemporalRelay(t, ctx, commonLogger, store, publisher)
 		assertWorkflowCompleted(t, ctx, temporalClient.SDK(), "outbox-duplicate-1")
 		if store.claims != 2 || store.published != 2 || store.retries != 0 {
-			t.Fatalf("relay transitions = claims %d, published %d, retries %d; want 2/2/0", store.claims, store.published, store.retries)
+			t.Fatalf("relay transitions = claims %d, published %d, retries %d; want 2/2/0; Temporal start errors = %v", store.claims, store.published, store.retries, starter.startErrors)
 		}
-		if starter.starts.Load() != 2 || activityRuns.Load() != 1 {
-			t.Fatalf("Temporal starts/activity executions = %d/%d; want duplicate start and one execution", starter.starts.Load(), activityRuns.Load())
+		if starter.starts.Load() != 2 || starter.duplicates.Load() != 1 || activityRuns.Load() != 1 {
+			t.Fatalf("Temporal starts/duplicate responses/activity executions = %d/%d/%d; want 2/1/1", starter.starts.Load(), starter.duplicates.Load(), activityRuns.Load())
 		}
 	})
 
@@ -229,13 +235,14 @@ func (store *temporalTestStore) Claim(_ context.Context, request outbox.ClaimReq
 
 func (store *temporalTestStore) MarkPublished(_ context.Context, _ outbox.Lease, _ outbox.PublishAck) error {
 	store.mu.Lock()
-	defer store.mu.Unlock()
 	store.published++
 	if store.failFirstPublished && store.published == 1 {
+		store.mu.Unlock()
 		return errors.New("simulated lost outbox acknowledgment")
 	}
 	store.finalized = true
 	store.terminalOnce.Do(func() { close(store.terminal) })
+	store.mu.Unlock()
 	return nil
 }
 
@@ -256,9 +263,11 @@ func (store *temporalTestStore) MarkDead(_ context.Context, _ outbox.Lease, _ ou
 
 type countingWorkflowStarter struct {
 	client.Client
-	starts atomic.Int32
-	mu     sync.Mutex
-	ids    []string
+	starts      atomic.Int32
+	duplicates  atomic.Int32
+	mu          sync.Mutex
+	ids         []string
+	startErrors []error
 }
 
 func (starter *countingWorkflowStarter) ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error) {
@@ -266,7 +275,17 @@ func (starter *countingWorkflowStarter) ExecuteWorkflow(ctx context.Context, opt
 	starter.mu.Lock()
 	starter.ids = append(starter.ids, options.ID)
 	starter.mu.Unlock()
-	return starter.Client.ExecuteWorkflow(ctx, options, workflow, args...)
+	run, err := starter.Client.ExecuteWorkflow(ctx, options, workflow, args...)
+	if err != nil {
+		var duplicate *serviceerror.WorkflowExecutionAlreadyStarted
+		if errors.As(err, &duplicate) {
+			starter.duplicates.Add(1)
+		}
+		starter.mu.Lock()
+		starter.startErrors = append(starter.startErrors, fmt.Errorf("%T: %w", err, err))
+		starter.mu.Unlock()
+	}
+	return run, err
 }
 
 type failOnceWorkflowStarter struct {

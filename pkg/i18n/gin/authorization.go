@@ -16,7 +16,7 @@ var (
 	ErrForbidden       = errors.New("forbidden")
 )
 
-// Authorizer binds an operation to one catalog domain. Services can map these
+// Authorizer binds an operation to one translation domain. Services can map these
 // actions to their existing authorization rules.
 type Authorizer interface {
 	Authorize(context.Context, string, string) error

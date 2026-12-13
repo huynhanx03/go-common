@@ -27,7 +27,7 @@ import (
 )
 
 func TestTemporalIntegration(t *testing.T) {
-	server := containers.StartTemporal(t)
+	server := containers.TemporalForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -38,6 +38,7 @@ func TestTemporalIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Dial() = %v", err)
 	}
+	t.Cleanup(func() { shutdownTemporalClient(t, clientA) })
 	createSchedules(t, ctx, clientA.SDK())
 	createDelayedWorkflow(t, ctx, clientA.SDK())
 
@@ -64,7 +65,7 @@ func TestTemporalIntegration(t *testing.T) {
 	if err := receiveWorkerResult(t, workerARun); err != nil {
 		t.Fatalf("first worker Run() = %v", err)
 	}
-	clientA.Close()
+	shutdownTemporalClient(t, clientA)
 
 	if err := server.Restart(ctx); err != nil {
 		t.Fatalf("restart Temporal server: %v", err)
@@ -74,7 +75,7 @@ func TestTemporalIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("redial after server restart: %v", err)
 	}
-	defer clientB.Close()
+	t.Cleanup(func() { shutdownTemporalClient(t, clientB) })
 	assertSchedulesPersisted(t, ctx, clientB.SDK())
 	if _, err := clientB.SDK().WorkflowService().DescribeWorkflowExecution(ctx, &workflowservice.DescribeWorkflowExecutionRequest{
 		Namespace: "default",
@@ -108,6 +109,15 @@ func TestTemporalIntegration(t *testing.T) {
 	}
 	if err := runIntegrationWorkflowReplay(commonLogger, observed, clientB.SDK(), workflowID, workflowRun.GetRunID()); err != nil {
 		t.Fatalf("replay workflow history: %v", err)
+	}
+}
+
+func shutdownTemporalClient(t *testing.T, instance *Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := instance.Shutdown(ctx); err != nil {
+		t.Errorf("shut down Temporal client: %v", err)
 	}
 }
 

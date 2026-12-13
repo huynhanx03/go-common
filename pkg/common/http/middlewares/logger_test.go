@@ -1,6 +1,42 @@
 package middlewares
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/huynhanx03/go-common/pkg/logger"
+)
+
+func TestRequestLoggerUsesDurationMilliseconds(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	core, logs := observer.New(zapcore.InfoLevel)
+	engine := gin.New()
+	engine.Use(RequestLogger(logger.Wrap(zap.New(core))))
+	engine.GET("/health", func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+
+	entries := logs.FilterMessage("request").All()
+	if len(entries) != 1 {
+		t.Fatalf("request logs = %d, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if duration, ok := fields["duration_ms"].(float64); !ok || duration < 0 {
+		t.Fatalf("duration_ms = %#v, want nonnegative numeric milliseconds", fields["duration_ms"])
+	}
+	if _, exists := fields["latency"]; exists {
+		t.Fatal("legacy latency field is present")
+	}
+}
 
 func TestRedactQuery(t *testing.T) {
 	cases := []struct {

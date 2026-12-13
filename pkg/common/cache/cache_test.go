@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +14,7 @@ func TestCacheFetchAndInvalidationAcrossConfiguredTiers(t *testing.T) {
 	ctx := context.Background()
 	l1, l2 := newMemoryL1(), newMemoryL2()
 	c := newTestCache(t, l1, l2)
-	defer c.Close()
+	defer c.Shutdown(context.Background())
 	var loads atomic.Int32
 	loader := func(context.Context) (string, error) { return fmt.Sprintf("value-%d", loads.Add(1)), nil }
 
@@ -42,6 +43,9 @@ func TestCacheFetchAndInvalidationAcrossConfiguredTiers(t *testing.T) {
 	if err := c.DeleteAll(ctx, "profile", "profile", "other"); err != nil {
 		t.Fatal(err)
 	}
+	if len(l1.values) != 0 || len(l2.values) != 0 {
+		t.Fatalf("entries after DeleteAll = (%d, %d), want (0, 0)", len(l1.values), len(l2.values))
+	}
 }
 
 func TestCacheSupportsL2PromotionAndRawBytes(t *testing.T) {
@@ -55,7 +59,7 @@ func TestCacheSupportsL2PromotionAndRawBytes(t *testing.T) {
 	l2.versions["item"] = "v1"
 	l2.values["item"] = data
 	c := newTestCache(t, l1, l2)
-	defer c.Close()
+	defer c.Shutdown(context.Background())
 	got, err := Fetch[string](ctx, c, "item", time.Minute, func(context.Context) (string, error) { t.Fatal("loader called on L2 hit"); return "", nil })
 	if err != nil || got != "from-l2" {
 		t.Fatalf("L2 Fetch = %q, %v", got, err)
@@ -72,16 +76,16 @@ func TestCacheSupportsL2PromotionAndRawBytes(t *testing.T) {
 	rawL2.versions["blob"] = "v1"
 	rawL2.values["blob"] = bytesData
 	rawCache := newTestCache(t, nil, rawL2)
-	defer rawCache.Close()
+	defer rawCache.Shutdown(context.Background())
 	blob, err := Fetch[[]byte](ctx, rawCache, "blob", time.Minute, func(context.Context) ([]byte, error) { t.Fatal("loader called for raw L2 hit"); return nil, nil })
-	if err != nil || len(blob) != 3 || blob[2] != 255 {
+	if err != nil || !bytes.Equal(blob, []byte{0, 1, 255}) {
 		t.Fatalf("raw L2 Fetch = %v, %v", blob, err)
 	}
 }
 
 func TestCacheNegativeEntriesPreventRepeatedLoads(t *testing.T) {
 	c := newTestCache(t, newMemoryL1(), newMemoryL2())
-	defer c.Close()
+	defer c.Shutdown(context.Background())
 	var loads atomic.Int32
 	loader := func(context.Context) (int, error) { loads.Add(1); return 0, ErrNotFound }
 	for range 2 {
@@ -98,7 +102,7 @@ func TestCacheRejectsInvalidOperationsAndJoinsTierErrors(t *testing.T) {
 	ctx := context.Background()
 	l1, l2 := newMemoryL1(), newMemoryL2()
 	c := newTestCache(t, l1, l2)
-	defer c.Close()
+	defer c.Shutdown(context.Background())
 	for _, key := range []string{"", string(make([]byte, MaxKeyBytes+1))} {
 		if err := c.Delete(ctx, key); !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("Delete(%d-byte key) = %v", len(key), err)
@@ -126,12 +130,12 @@ func TestCacheRejectsInvalidOperationsAndJoinsTierErrors(t *testing.T) {
 	}
 	l1.errors["revoke_many"] = errors.New("local batch revoke")
 	l2.errors["revoke_many"] = errors.New("remote batch revoke")
-	if err := c.DeleteAll(ctx, "key"); err == nil {
-		t.Fatal("DeleteAll hid tier errors")
+	if err := c.DeleteAll(ctx, "key"); !errors.Is(err, l1.errors["revoke_many"]) || !errors.Is(err, l2.errors["revoke_many"]) {
+		t.Fatalf("DeleteAll errors = %v; want both tier failures", err)
 	}
 }
 
-func TestCacheConstructionAndCloseForEachTierMode(t *testing.T) {
+func TestCacheConstructionAndShutdownForEachTierMode(t *testing.T) {
 	if _, err := New(Config{}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("New empty config = %v", err)
 	}
@@ -140,15 +144,21 @@ func TestCacheConstructionAndCloseForEachTierMode(t *testing.T) {
 	}
 	l1 := newMemoryL1()
 	c := newTestCache(t, l1, nil)
-	c.Close()
-	c.Close()
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if l1.closed.Load() != 1 {
-		t.Fatalf("L1 close calls = %d", l1.closed.Load())
+		t.Fatalf("L1 shutdown calls = %d", l1.closed.Load())
 	}
 	l2 := newMemoryL2()
 	c = newTestCache(t, nil, l2)
-	c.Close()
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if l2.closed.Load() != 1 {
-		t.Fatalf("L2 close calls = %d", l2.closed.Load())
+		t.Fatalf("L2 shutdown calls = %d", l2.closed.Load())
 	}
 }

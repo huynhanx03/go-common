@@ -40,12 +40,26 @@ func (t tierCoordinator) getL2(ctx context.Context, key, operation string) ([]by
 
 	value, found, err := t.l2.Get(ctx, key)
 	if err != nil || !found {
-		if !errors.Is(err, ErrKeyNotFound) {
+		resultAttribute := l2ResultAttribute(operation)
+		if err != nil && !errors.Is(err, ErrKeyNotFound) {
+			setCacheString(ctx, resultAttribute, "error")
+			setCacheString(ctx, "cache.l2.operation", operation)
+			setCacheBool(ctx, "cache.l2.error", true)
 			t.reportError(ctx, operation, err)
+		} else {
+			setCacheString(ctx, resultAttribute, "miss")
 		}
 		return nil, false
 	}
+	setCacheString(ctx, l2ResultAttribute(operation), "hit")
 	return value, true
+}
+
+func l2ResultAttribute(operation string) string {
+	if operation == operationL2GetNegative {
+		return "cache.negative.l2.result"
+	}
+	return "cache.l2.result"
 }
 
 func (t tierCoordinator) snapshot(ctx context.Context, key string) tierVersions {
@@ -189,13 +203,15 @@ func (c *Cache) DeleteAll(ctx context.Context, keys ...string) error {
 	return errors.Join(append(errs, c.tiers.revokeMany(ctx, unique...))...)
 }
 
-func (t tierCoordinator) close() {
+func (t tierCoordinator) shutdown(ctx context.Context) error {
+	var errs []error
 	if t.l1 != nil {
-		t.l1.Close()
+		errs = append(errs, t.l1.Shutdown(ctx))
 	}
 	if t.l2 != nil {
-		t.l2.Close()
+		errs = append(errs, t.l2.Shutdown(ctx))
 	}
+	return errors.Join(errs...)
 }
 
 func (t tierCoordinator) reportError(ctx context.Context, operation string, err error) {

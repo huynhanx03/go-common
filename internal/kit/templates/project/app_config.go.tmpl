@@ -6,7 +6,6 @@ import (
 	"strconv"
 
 	commonent "github.com/huynhanx03/go-common/pkg/database/ent"
-	"github.com/huynhanx03/go-common/pkg/logger"
 	"github.com/huynhanx03/go-common/pkg/settings"
 )
 
@@ -23,7 +22,7 @@ const (
 
 type Config struct {
 	Address  string
-	Logger   logger.LoggerConfig
+	Logger   settings.Logger
 	Database settings.Database
 }
 
@@ -42,7 +41,7 @@ func LoadConfig() (Config, error) {
 	}
 	return Config{
 		Address: envOr("HTTP_ADDRESS", defaultHTTPAddress),
-		Logger: logger.LoggerConfig{Mode: mode, Env: mode, Service: {{.ServiceName}}},
+		Logger: settings.Logger{Environment: mode, Service: {{.ServiceName}}},
 		Database: settings.Database{
 			Driver: commonent.DriverPostgres, Host: envOr("DATABASE_HOST", defaultDatabaseHost), Port: port,
 			Username: envOr("DATABASE_USER", defaultDatabaseUser), Password: password,

@@ -360,11 +360,13 @@ func TestVerifiedEmailSemantics(t *testing.T) {
 	})
 }
 
-func TestProviderCancellationTimeoutAndConnectionLimit(t *testing.T) {
+func TestProviderCancellationAndTimeoutStopTheProfileRequest(t *testing.T) {
 	t.Parallel()
 
 	harness := newProviderHarness(t, "google")
-	harness.blockProfile.Store(true)
+	harness.profileStarted = make(chan struct{}, 1)
+	harness.profileFinished = make(chan struct{}, 1)
+	harness.profileRelease = make(chan struct{})
 	options := harness.options()
 	options.Timeout = 60 * time.Millisecond
 	options.MaxConcurrentRequests = 1
@@ -382,38 +384,97 @@ func TestProviderCancellationTimeoutAndConnectionLimit(t *testing.T) {
 		t.Fatalf("Exchange(cancelled) error = %v", err)
 	}
 
-	started := time.Now()
-	if _, err := provider.Exchange(context.Background(), validExchange(harness.redirectURI())); !errors.Is(
-		err,
-		context.DeadlineExceeded,
-	) {
-		t.Fatalf("Exchange(timeout) error = %v", err)
+	result := make(chan error, 1)
+	go func() {
+		_, err := provider.Exchange(context.Background(), validExchange(harness.redirectURI()))
+		result <- err
+	}()
+	select {
+	case <-harness.profileStarted:
+	case <-time.After(time.Second):
+		t.Fatal("provider did not reach the blocked profile request")
 	}
-	if time.Since(started) > time.Second {
-		t.Fatal("provider total timeout was not enforced")
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Exchange(timeout) error = %v, want context deadline", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("provider did not enforce its total request timeout")
 	}
-	deadline := time.Now().Add(time.Second)
-	for harness.inFlight.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-harness.profileFinished:
+	case <-time.After(time.Second):
+		t.Fatal("timed-out profile handler remained in flight")
 	}
-	if inFlight := harness.inFlight.Load(); inFlight != 0 {
-		t.Fatalf("cancelled provider request still in flight = %d", inFlight)
+	if got := harness.inFlight.Load(); got != 0 {
+		t.Fatalf("profile requests in flight after timeout = %d, want 0", got)
+	}
+}
+
+func TestProviderLimitsConcurrentExchanges(t *testing.T) {
+	t.Parallel()
+
+	harness := newProviderHarness(t, "google")
+	harness.profileStarted = make(chan struct{}, 2)
+	harness.profileFinished = make(chan struct{}, 2)
+	harness.profileRelease = make(chan struct{})
+	releaseProfiles := sync.OnceFunc(func() { close(harness.profileRelease) })
+	t.Cleanup(releaseProfiles)
+	options := harness.options()
+	options.Timeout = time.Second
+	options.MaxConcurrentRequests = 1
+	provider, err := oauth.NewGoogleProvider(options)
+	if err != nil {
+		t.Fatalf("NewGoogleProvider() error = %v", err)
 	}
 
-	harness.blockProfile.Store(false)
-	harness.maximumConcurrent.Store(0)
-	harness.profileDelay.Store(int64(40 * time.Millisecond))
-	var wait sync.WaitGroup
-	wait.Add(2)
-	for range 2 {
-		go func() {
-			defer wait.Done()
-			_, _ = provider.Exchange(context.Background(), validExchange(harness.redirectURI()))
-		}()
+	results := make(chan error, 2)
+	go func() {
+		_, err := provider.Exchange(context.Background(), validExchange(harness.redirectURI()))
+		results <- err
+	}()
+	select {
+	case <-harness.profileStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first exchange did not reach the profile request")
 	}
-	wait.Wait()
-	if maximum := harness.maximumConcurrent.Load(); maximum > 1 {
-		t.Fatalf("maximum concurrent provider requests = %d", maximum)
+
+	attemptedSecond := make(chan struct{})
+	go func() {
+		attemptedSecond <- struct{}{}
+		_, err := provider.Exchange(context.Background(), validExchange(harness.redirectURI()))
+		results <- err
+	}()
+	select {
+	case <-attemptedSecond:
+	case <-time.After(time.Second):
+		t.Fatal("second exchange did not start")
+	}
+	select {
+	case <-harness.profileStarted:
+		t.Fatal("second exchange reached the profile service while the first held the only slot")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	releaseProfiles()
+	for range 2 {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Errorf("Exchange() error = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("exchange did not finish after the profile service was released")
+		}
+		select {
+		case <-harness.profileFinished:
+		case <-time.After(time.Second):
+			t.Fatal("profile handler did not finish")
+		}
+	}
+	if got := harness.maximumConcurrent.Load(); got != 1 {
+		t.Fatalf("maximum concurrent profile requests = %d, want 1", got)
 	}
 }
 
@@ -494,8 +555,9 @@ type providerHarness struct {
 	profileStatus      atomic.Int64
 	profileContentType atomic.Value
 	profileBody        atomic.Value
-	profileDelay       atomic.Int64
-	blockProfile       atomic.Bool
+	profileStarted     chan struct{}
+	profileFinished    chan struct{}
+	profileRelease     chan struct{}
 	inFlight           atomic.Int64
 	maximumConcurrent  atomic.Int64
 	tokenBodyClosed    atomic.Bool
@@ -596,7 +658,12 @@ func (h *providerHarness) handleToken(response http.ResponseWriter, request *htt
 
 func (h *providerHarness) handleProfile(response http.ResponseWriter, request *http.Request) {
 	current := h.inFlight.Add(1)
-	defer h.inFlight.Add(-1)
+	defer func() {
+		h.inFlight.Add(-1)
+		if h.profileFinished != nil {
+			h.profileFinished <- struct{}{}
+		}
+	}()
 	for {
 		maximum := h.maximumConcurrent.Load()
 		if current <= maximum || h.maximumConcurrent.CompareAndSwap(maximum, current) {
@@ -606,12 +673,15 @@ func (h *providerHarness) handleProfile(response http.ResponseWriter, request *h
 	if request.Header.Get("Authorization") != "Bearer access-token-secret" {
 		h.t.Errorf("Authorization = %q", request.Header.Get("Authorization"))
 	}
-	if h.blockProfile.Load() {
-		<-request.Context().Done()
-		return
+	if h.profileStarted != nil {
+		h.profileStarted <- struct{}{}
 	}
-	if delay := time.Duration(h.profileDelay.Load()); delay > 0 {
-		time.Sleep(delay)
+	if h.profileRelease != nil {
+		select {
+		case <-h.profileRelease:
+		case <-request.Context().Done():
+			return
+		}
 	}
 	response.Header().Set("Content-Type", h.profileContentType.Load().(string))
 	response.WriteHeader(int(h.profileStatus.Load()))

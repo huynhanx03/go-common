@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/payment"
 )
 
@@ -39,7 +41,7 @@ func TestListOpenInvoicesFiltersOnStatusOpen(t *testing.T) {
 		t.Fatalf("subscription/status = %q/%q", captured.formValue("subscription"), captured.formValue("status"))
 	}
 
-	if len(invoices) != 1 || invoices[0].Total != payment.NewMoney(5000, "usd") {
+	if len(invoices) != 1 || invoices[0].Total != money.New(5000, "usd") {
 		t.Fatalf("invoices = %+v", invoices)
 	}
 }

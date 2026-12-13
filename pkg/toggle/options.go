@@ -9,7 +9,7 @@ type clientOptions struct {
 
 // WithOnError registers a callback for background source and SDK errors.
 // The callback should be quick, nonblocking, nonpanicking, and must not call
-// Close recursively.
+// Shutdown recursively.
 func WithOnError(callback func(error)) ClientOption {
 	return func(options *clientOptions) {
 		options.onError = callback

@@ -1,6 +1,10 @@
 package payment
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/huynhanx03/go-common/pkg/money"
+)
 
 func TestParseProrationModeRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -40,17 +44,17 @@ func TestPriceAmountForResolvesRegionalPricing(t *testing.T) {
 	t.Parallel()
 
 	price := &Price{
-		UnitAmount: NewMoney(1000, "usd"),
-		CurrencyOptions: map[string]Money{
-			"vnd": NewMoney(250000, "vnd"),
+		UnitAmount: money.New(1000, "usd"),
+		CurrencyOptions: map[string]money.Money{
+			"vnd": money.New(250000, "vnd"),
 		},
 	}
 
-	if got, ok := price.AmountFor("usd"); !ok || got != NewMoney(1000, "usd") {
+	if got, ok := price.AmountFor("usd"); !ok || got != money.New(1000, "usd") {
 		t.Fatalf("AmountFor(usd) = %v, %t", got, ok)
 	}
 
-	if got, ok := price.AmountFor("VND"); !ok || got != NewMoney(250000, "vnd") {
+	if got, ok := price.AmountFor("VND"); !ok || got != money.New(250000, "vnd") {
 		t.Fatalf("AmountFor(VND) = %v, %t", got, ok)
 	}
 
@@ -67,8 +71,8 @@ func TestInvoiceChargedPriceRefAndProrationTotals(t *testing.T) {
 	t.Parallel()
 
 	inv := &Invoice{Lines: []InvoiceLine{
-		{PriceRef: "price_credit", Amount: NewMoney(-500, "usd"), Proration: true},
-		{PriceRef: "price_charge", Amount: NewMoney(1500, "usd"), Proration: true},
+		{PriceRef: "price_credit", Amount: money.New(-500, "usd"), Proration: true},
+		{PriceRef: "price_charge", Amount: money.New(1500, "usd"), Proration: true},
 	}}
 
 	if got := inv.ChargedPriceRef(); got != "price_charge" {

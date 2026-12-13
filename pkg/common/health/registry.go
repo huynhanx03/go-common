@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 )
 
 const (
@@ -241,14 +243,9 @@ func validName(name string) bool {
 		return false
 	}
 	for index := 0; index < len(name); index++ {
-		char := name[index]
-		if (char >= 'a' && char <= 'z') ||
-			(char >= 'A' && char <= 'Z') ||
-			(char >= '0' && char <= '9') ||
-			char == '_' || char == '.' || char == ':' || char == '-' {
-			continue
+		if !commonbytes.IsASCIIIdentifierByte(name[index]) {
+			return false
 		}
-		return false
 	}
 	return true
 }
@@ -258,13 +255,9 @@ func validErrorCode(code string) bool {
 		return false
 	}
 	for index := 0; index < len(code); index++ {
-		char := code[index]
-		if (char >= 'a' && char <= 'z') ||
-			(char >= '0' && char <= '9') ||
-			char == '_' || char == '.' || char == '-' {
-			continue
+		if !commonbytes.IsASCIILowerNameByte(code[index]) {
+			return false
 		}
-		return false
 	}
 	return true
 }

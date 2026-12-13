@@ -1,5 +1,7 @@
 package payment
 
+import "github.com/huynhanx03/go-common/pkg/money"
+
 // DisputeStatus is the neutral lifecycle state of a dispute (chargeback).
 type DisputeStatus string
 
@@ -35,7 +37,7 @@ type Dispute struct {
 	PaymentIntentRef string
 	Status           DisputeStatus
 	Reason           DisputeReason
-	Amount           Money
+	Amount           money.Money
 }
 
 // Lost reports whether the dispute was resolved against the merchant.

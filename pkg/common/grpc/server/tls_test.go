@@ -52,13 +52,7 @@ func TestMTLSServerAcceptsOnlyClientCertificatesFromDedicatedCA(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- server.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-	deadline := time.Now().Add(5 * time.Second)
-	for server.Address() == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if server.Address() == "" {
-		t.Fatal("mTLS server did not listen")
-	}
+	address := waitForServerAddress(t, server, done)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	validIdentity, err := tls.X509KeyPair(clientCert, clientKey)
@@ -78,7 +72,7 @@ func TestMTLSServerAcceptsOnlyClientCertificatesFromDedicatedCA(t *testing.T) {
 			if test.identity != nil {
 				clientTLS.Certificates = []tls.Certificate{*test.identity}
 			}
-			connection, err := grpc.NewClient(server.Address(), grpc.WithTransportCredentials(credentials.NewTLS(clientTLS)))
+			connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewTLS(clientTLS)))
 			if err != nil {
 				t.Fatal(err)
 			}

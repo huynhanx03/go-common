@@ -44,7 +44,7 @@ func TestConsumeClaimSettlesOnlySuccessfulPrefix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer r.Close(ctx)
+			defer r.Shutdown(ctx)
 			claim := newClaim("first", "second", "third")
 			session := &claimSession{ctx: ctx}
 			var published []string
@@ -83,7 +83,7 @@ func TestConsumeClaimRestoresCorrelationAndStopsOnCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(context.Background())
+	defer r.Shutdown(context.Background())
 	claim := newClaim("one")
 	session := &claimSession{ctx: ctx}
 	h := consumerGroupHandler{runtime: r, retryRequested: make(chan struct{}, 1)}
@@ -104,7 +104,7 @@ func TestConsumeClaimRequiresDurableSinkForDeadLetterOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(ctx)
+	defer r.Shutdown(ctx)
 	var reported error
 	h := consumerGroupHandler{
 		runtime:        r,
@@ -145,7 +145,7 @@ func TestConsumerGroupCloseCancelsSourceAndKeepsInjectedRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(ctx)
+	defer r.Shutdown(ctx)
 	client := &waitingGroup{started: make(chan struct{})}
 	group := &consumerGroup{client: client, done: make(chan struct{})}
 	if err := group.StartWithRuntime(ctx, []string{"events"}, r, nil, nil); err != nil {
@@ -192,7 +192,7 @@ func TestConsumeClaimFlushesPartialBatchBeforeSourceCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(context.Background())
+	defer r.Shutdown(context.Background())
 	claim := &messageClaim{messages: make(chan *sarama.ConsumerMessage, 1)}
 	claim.messages <- &sarama.ConsumerMessage{Topic: "events", Offset: 10, Value: []byte("one"), Headers: []*sarama.RecordHeader{{Key: []byte(logger.RequestIDHeader), Value: []byte("request-123")}}}
 	session := &claimSession{ctx: ctx, onMark: func() { cancel() }}
@@ -215,7 +215,7 @@ func TestConsumeClaimDoesNotProcessCanceledGatheringWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close(context.Background())
+	defer r.Shutdown(context.Background())
 	claim := &messageClaim{messages: make(chan *sarama.ConsumerMessage)}
 	session := &claimSession{ctx: ctx}
 	h := consumerGroupHandler{runtime: r, retryRequested: make(chan struct{}, 1)}

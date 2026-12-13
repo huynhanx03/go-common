@@ -148,6 +148,17 @@ func TestBytePoolPreservesWithErrorsPanicsAndRelease(t *testing.T) {
 	}
 }
 
+func TestBytePoolPanicsWithInvalidSizeOnNegativeGet(t *testing.T) {
+	defer func() {
+		got, ok := recover().(error)
+		if !ok || !errors.Is(got, ErrInvalidSize) {
+			t.Fatalf("Get(-1) panic = %v, want ErrInvalidSize", got)
+		}
+	}()
+
+	Get(-1)
+}
+
 func TestPoolServesConcurrentIndependentBorrows(t *testing.T) {
 	p := New(
 		func(size int) []byte { return make([]byte, size) },

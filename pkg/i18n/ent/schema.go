@@ -2,48 +2,43 @@
 package ent
 
 import (
-	"strconv"
 	"time"
 
 	entgo "entgo.io/ent"
-	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
 	"entgo.io/ent/schema/mixin"
-	jsoncodec "github.com/huynhanx03/go-common/pkg/encoding/json"
-	"github.com/huynhanx03/go-common/pkg/i18n"
 )
 
-// TableName is the table name queried by Store. Add CatalogMixin to a
-// service-owned Ent schema and annotate that schema with this table name.
-const TableName = "i18n_catalogs"
+const TableName = "i18n_translations"
 
-// MaxJSONBTextBytes bounds PostgreSQL's expanded JSONB text representation;
-// NormalizeCatalog separately enforces the compact 16 MiB catalog document.
-const MaxJSONBTextBytes = i18n.MaxCatalogBytes * 2
+// TranslationMixin describes one translation form per row. Mix it into a
+// service-owned Ent schema and keep the table migration in that service.
+type TranslationMixin struct{ mixin.Schema }
 
-// CatalogMixin describes one domain's draft and last published snapshot.
-// Keeping both in one row makes publishing an atomic compare-and-swap.
-type CatalogMixin struct{ mixin.Schema }
-
-func (CatalogMixin) Fields() []entgo.Field {
+func (TranslationMixin) Fields() []entgo.Field {
 	return []entgo.Field{
-		field.String("domain").NotEmpty().MaxLen(i18n.MaxIdentifierBytes),
-		field.Int64("revision").Positive(),
-		field.JSON("state", jsoncodec.RawMessage{}).SchemaType(map[string]string{dialect.Postgres: "jsonb"}),
+		field.String("domain").NotEmpty().MaxLen(128),
+		field.String("key").NotEmpty().MaxLen(128),
+		field.String("locale").NotEmpty().MaxLen(64),
+		field.String("form").NotEmpty().MaxLen(8),
+		field.Text("value").NotEmpty(),
 		field.Time("created_at").Default(time.Now).Immutable().Annotations(entsql.Annotation{DefaultExpr: "CURRENT_TIMESTAMP"}),
 		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).Annotations(entsql.Annotation{DefaultExpr: "CURRENT_TIMESTAMP"}),
 	}
 }
 
-func (CatalogMixin) Indexes() []entgo.Index {
-	return []entgo.Index{index.Fields("domain").Unique()}
+func (TranslationMixin) Indexes() []entgo.Index {
+	return []entgo.Index{index.Fields("domain", "key", "locale", "form").Unique()}
 }
 
-func (CatalogMixin) Annotations() []schema.Annotation {
-	return []schema.Annotation{entsql.Annotation{Table: TableName, Checks: map[string]string{
-		"i18n_state_size": "octet_length(state::text) <= " + strconv.Itoa(MaxJSONBTextBytes),
-	}}}
+func (TranslationMixin) Annotations() []schema.Annotation {
+	return []schema.Annotation{entsql.Annotation{
+		Table: TableName,
+		Checks: map[string]string{
+			"i18n_translation_form": "form IN ('zero', 'one', 'two', 'few', 'many', 'other')",
+		},
+	}}
 }

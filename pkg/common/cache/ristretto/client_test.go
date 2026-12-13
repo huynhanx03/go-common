@@ -13,11 +13,11 @@ func newTestCache(t *testing.T) *Cache[string, any] {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() { _ = c.Shutdown(context.Background()) })
 	return c
 }
 
-func TestCloseIsConcurrentIdempotentAndOperationsFailClosed(t *testing.T) {
+func TestShutdownIsConcurrentIdempotentAndOperationsFailClosed(t *testing.T) {
 	c, err := New[string, string]()
 	if err != nil {
 		t.Fatal(err)
@@ -27,23 +27,23 @@ func TestCloseIsConcurrentIdempotentAndOperationsFailClosed(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			c.Close()
+			c.Shutdown(context.Background())
 		}()
 	}
 	wait.Wait()
 	if c.Set("late", "value") {
-		t.Fatal("Set succeeded after Close")
+		t.Fatal("Set succeeded after shutdown")
 	}
 	if c.SetWithTTL(context.Background(), "late", "value", time.Minute) {
-		t.Fatal("SetWithTTL succeeded after Close")
+		t.Fatal("SetWithTTL succeeded after shutdown")
 	}
 	if _, found := c.Get(context.Background(), "late"); found {
-		t.Fatal("Get found a value after Close")
+		t.Fatal("Get found a value after shutdown")
 	}
 	c.Delete("late")
 	c.Clear()
 	if stats := c.Stats(); stats != (Stats{}) {
-		t.Fatalf("Stats() after Close = %+v; want zero", stats)
+		t.Fatalf("Stats() after shutdown = %+v; want zero", stats)
 	}
 }
 
@@ -65,7 +65,7 @@ func TestStatsWhenMetricsAreDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() { _ = c.Shutdown(context.Background()) })
 
 	if stats := c.Stats(); stats != (Stats{}) {
 		t.Fatalf("Stats() with metrics disabled = %+v; want zero", stats)

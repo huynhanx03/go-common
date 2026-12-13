@@ -7,19 +7,21 @@ import (
 	"sync"
 	"time"
 
-	commonhttp "github.com/huynhanx03/go-common/pkg/common/http"
 	"github.com/huynhanx03/go-common/pkg/common/health"
+	commonhttp "github.com/huynhanx03/go-common/pkg/common/http"
 	"github.com/huynhanx03/go-common/pkg/common/lifecycle"
 	commonent "github.com/huynhanx03/go-common/pkg/database/ent"
 	"github.com/huynhanx03/go-common/pkg/logger"
 )
 
 type App struct {
-	logger    *logger.Logger
-	runner    *lifecycle.Runner
-	closeFunc func() error
-	close     sync.Once
-	closeErr  error
+	logger             *logger.Logger
+	runner             *lifecycle.Runner
+	shutdownResources  func(context.Context) error
+	runMu              sync.Mutex
+	runStarted         bool
+	shutdownLoggerOnce sync.Once
+	shutdownLoggerErr  error
 }
 
 func New(ctx context.Context, config Config) (*App, error) {
@@ -32,51 +34,75 @@ func New(ctx context.Context, config Config) (*App, error) {
 	}
 	driver, err := commonent.NewDriver(config.Database)
 	if err != nil {
-		_ = log.Sync()
-		return nil, err
+		return nil, errors.Join(err, shutdownLogger(log))
 	}
-	domains, closeDomains, err := newDomainDependencies(driver, log)
+	domains, shutdownDomains, err := newDomainDependencies(driver, log)
 	if err != nil {
-		return nil, errors.Join(err, driver.DB().Close(), log.Sync())
+		return nil, errors.Join(err, driver.DB().Close(), shutdownLogger(log))
 	}
-	closeDependencies := func(cause error) (*App, error) {
-		return nil, errors.Join(cause, closeDomains(), log.Sync())
+	shutdownDependencies := func(cause error) (*App, error) {
+		return nil, errors.Join(cause, shutdownDomains(context.Background()), shutdownLogger(log))
 	}
 
 	checks, err := health.New(health.Options{})
 	if err != nil {
-		return closeDependencies(err)
+		return shutdownDependencies(err)
 	}
 	if err := checks.Register("database", databaseCheck{db: driver.DB()}, health.CheckOptions{
 		Probes: health.ProbeReadiness, Critical: true, Timeout: readinessTimeout, ErrorCode: "database_unavailable",
 	}); err != nil {
-		return closeDependencies(err)
+		return shutdownDependencies(err)
 	}
 
 	server, err := commonhttp.NewServer(newHTTPHandler(log, checks, domains), commonhttp.DefaultServerOptions(config.Address))
 	if err != nil {
-		return closeDependencies(err)
+		return shutdownDependencies(err)
 	}
 	runner, err := lifecycle.New(log, lifecycle.Options{})
 	if err != nil {
-		return closeDependencies(err)
+		return shutdownDependencies(err)
+	}
+	application := &App{logger: log, runner: runner, shutdownResources: shutdownDomains}
+	if err := runner.AddCleanup("domains", func(ctx context.Context) error {
+		return application.shutdownResources(ctx)
+	}); err != nil {
+		return nil, errors.Join(err, shutdownDomains(context.Background()), shutdownLogger(log))
 	}
 	if err := runner.Add(server, lifecycle.ComponentOptions{Required: true}); err != nil {
-		return closeDependencies(err)
+		return nil, errors.Join(err, runner.Shutdown(context.Background()), shutdownLogger(log))
 	}
-	return &App{logger: log, runner: runner, closeFunc: closeDomains}, nil
+	return application, nil
 }
 
 func (application *App) Run(ctx context.Context) error {
-	return application.runner.Run(ctx)
+	application.runMu.Lock()
+	application.runStarted = true
+	application.runMu.Unlock()
+
+	runErr := application.runner.Run(ctx)
+	return errors.Join(runErr, application.shutdownLogger())
 }
 
 func (application *App) Shutdown(ctx context.Context) error {
 	runnerErr := application.runner.Shutdown(ctx)
-	application.close.Do(func() {
-		application.closeErr = errors.Join(application.closeFunc(), application.logger.Sync())
+	application.runMu.Lock()
+	runStarted := application.runStarted
+	application.runMu.Unlock()
+	if runStarted {
+		return runnerErr
+	}
+	return errors.Join(runnerErr, application.shutdownLogger())
+}
+
+func (application *App) shutdownLogger() error {
+	application.shutdownLoggerOnce.Do(func() {
+		application.shutdownLoggerErr = application.logger.Shutdown(context.Background())
 	})
-	return errors.Join(runnerErr, application.closeErr)
+	return application.shutdownLoggerErr
+}
+
+func shutdownLogger(log *logger.Logger) error {
+	return log.Shutdown(context.Background())
 }
 
 type databaseCheck struct {

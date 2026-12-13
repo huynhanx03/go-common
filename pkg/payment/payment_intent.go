@@ -1,6 +1,10 @@
 package payment
 
-import "time"
+import (
+	"time"
+
+	"github.com/huynhanx03/go-common/pkg/money"
+)
 
 // PaymentIntentStatus is the neutral status of a one-off payment attempt.
 type PaymentIntentStatus string
@@ -30,7 +34,7 @@ type PaymentIntent struct {
 	CustomerAccountRef string
 	PaymentMethodRef   string
 	Status             PaymentIntentStatus
-	Amount             Money
+	Amount             money.Money
 	ClientSecret       string
 	Created            *time.Time
 	Metadata           map[string]string
@@ -70,7 +74,7 @@ type PaymentIntentRef struct {
 // CapturePayment later to settle them (an auth-then-capture flow). Otherwise the
 // charge captures immediately.
 type OneTimeCharge struct {
-	Amount             Money
+	Amount             money.Money
 	Description        string
 	CustomerAccountRef string
 	ManualCapture      bool
@@ -83,6 +87,6 @@ type OneTimeCharge struct {
 // that much and releases the rest.
 type PaymentCapture struct {
 	PaymentIntentRef string
-	Amount           Money
+	Amount           money.Money
 	IdempotencyKey   string
 }

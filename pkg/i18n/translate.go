@@ -1,86 +1,208 @@
 package i18n
 
 import (
+	"encoding/base64"
 	"errors"
 	"math"
-	"unicode/utf8"
+	"sort"
 
 	sdk "github.com/nicksnyder/go-i18n/v2/i18n"
+	sdktemplate "github.com/nicksnyder/go-i18n/v2/i18n/template"
+	"golang.org/x/text/feature/plural"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message/catalog"
 )
 
-func render(snapshot *compiledCatalog, localeName, key string, options Options) (Result, error) {
-	fields, exists := snapshot.params[key]
-	if !exists {
-		return Result{Text: key, Locale: localeName, Revision: snapshot.revision}, ErrNotFound
+type compiledMessage struct {
+	bundle        *sdk.Bundle
+	parser        *compiledParser
+	params        []string
+	plural        bool
+	defaultLocale string
+}
+
+func compileMessage(domain, key, defaultLocale string, entries []Entry) (*compiledMessage, error) {
+	if len(entries) == 0 {
+		return nil, ErrNotFound
 	}
-	if !snapshot.plural[key] && options.PluralCount != nil {
+	defaultTag, err := parseLocale(defaultLocale)
+	if err != nil {
+		return nil, ErrInvalidConfig
+	}
+	formsByLocale := make(map[string]Forms)
+	seen := make(map[string]struct{}, len(entries))
+	parser := &compiledParser{parsed: make(map[string]sdktemplate.ParsedTemplate)}
+	paramSet := make(map[string]struct{})
+	plural := false
+	for _, entry := range entries {
+		if entry.Domain != domain || entry.Key != key || validateEntry(entry) != nil {
+			return nil, ErrInvalidDefinition
+		}
+		identity := entry.Locale + "\x00" + string(entry.Form)
+		if _, duplicate := seen[identity]; duplicate {
+			return nil, ErrInvalidDefinition
+		}
+		seen[identity] = struct{}{}
+		forms := formsByLocale[entry.Locale]
+		if setForm(&forms, entry.Form, entry.Value) {
+			return nil, ErrInvalidDefinition
+		}
+		formsByLocale[entry.Locale] = forms
+		if entry.Form != FormOther {
+			plural = true
+		}
+		if err := parser.add(entry.Value); err != nil {
+			return nil, ErrInvalidDefinition
+		}
+		fields, err := templateFields(entry.Value)
+		if err != nil {
+			return nil, ErrInvalidDefinition
+		}
+		for _, field := range fields {
+			if field == "PluralCount" {
+				plural = true
+			} else {
+				paramSet[field] = struct{}{}
+			}
+		}
+	}
+	for locale, forms := range formsByLocale {
+		tag, _ := parseLocale(locale)
+		if forms.Other == "" || plural && !completePluralForms(tag, forms) {
+			delete(formsByLocale, locale)
+		}
+	}
+	if len(formsByLocale) == 0 {
+		return nil, ErrNotFound
+	}
+	params := make([]string, 0, len(paramSet))
+	for param := range paramSet {
+		params = append(params, param)
+	}
+	sort.Strings(params)
+	bundle := sdk.NewBundle(defaultTag)
+	locales := make([]string, 0, len(formsByLocale))
+	for locale := range formsByLocale {
+		locales = append(locales, locale)
+	}
+	sort.Strings(locales)
+	for _, locale := range locales {
+		tag, _ := parseLocale(locale)
+		forms := formsByLocale[locale]
+		if err := bundle.AddMessages(tag, sdkMessage(key, forms)); err != nil {
+			return nil, ErrInvalidDefinition
+		}
+	}
+	return &compiledMessage{bundle: bundle, parser: parser, params: params, plural: plural, defaultLocale: defaultLocale}, nil
+}
+
+func setForm(forms *Forms, form Form, value string) bool {
+	var target *string
+	switch form {
+	case FormZero:
+		target = &forms.Zero
+	case FormOne:
+		target = &forms.One
+	case FormTwo:
+		target = &forms.Two
+	case FormFew:
+		target = &forms.Few
+	case FormMany:
+		target = &forms.Many
+	case FormOther:
+		target = &forms.Other
+	default:
+		return true
+	}
+	if *target != "" {
+		return true
+	}
+	*target = value
+	return false
+}
+
+func sdkMessage(key string, forms Forms) *sdk.Message {
+	return &sdk.Message{ID: key, Zero: forms.Zero, One: forms.One, Two: forms.Two, Few: forms.Few, Many: forms.Many, Other: forms.Other}
+}
+
+func completePluralForms(tag language.Tag, forms Forms) bool {
+	values := []string{forms.Zero, forms.One, forms.Two, forms.Few, forms.Many, forms.Other}
+	categories := []plural.Form{plural.Zero, plural.One, plural.Two, plural.Few, plural.Many, plural.Other}
+	for index, category := range categories {
+		builder := catalog.NewBuilder()
+		if builder.Set(tag, "category", plural.Selectf(1, "", category, "x")) == nil && values[index] == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func render(message *compiledMessage, localeName, key string, options Options) (Result, error) {
+	if message == nil || message.bundle == nil {
+		return Result{}, ErrInvalidDefinition
+	}
+	if len(options.Params) > MaxParams {
+		return Result{}, ErrLimit
+	}
+	tag, err := parseLocale(localeName)
+	if err != nil {
 		return Result{}, ErrInvalidParams
 	}
-	if localized, ok := snapshot.static[key]; ok && len(options.Params) == 0 && options.PluralCount == nil {
-		return Result{Text: localized[localeName], Locale: localeName, Revision: snapshot.revision}, nil
-	}
-	values, err := copyParams(snapshot, localeName, options.Params)
-	if err != nil {
-		return Result{}, err
-	}
-	for _, field := range fields {
-		if field == "PluralCount" && options.PluralCount != nil {
-			continue
+	values := make(map[string]any, len(options.Params)+1)
+	for name, value := range options.Params {
+		if !identifier(name) || name == "PluralCount" {
+			return Result{}, ErrInvalidParams
 		}
-		if _, ok := values[field]; !ok {
+		converted, err := copyParam(tag, value)
+		if err != nil {
+			return Result{}, err
+		}
+		values[name] = converted
+	}
+	for _, name := range message.params {
+		if _, exists := values[name]; !exists {
 			return Result{}, ErrInvalidParams
 		}
 	}
 	var count any
-	if snapshot.plural[key] {
+	if message.plural {
 		count, err = pluralValue(options.PluralCount)
 		if err != nil {
 			return Result{}, ErrInvalidParams
 		}
 		values["PluralCount"] = count
+	} else if options.PluralCount != nil {
+		return Result{}, ErrInvalidParams
 	}
-	text, err := snapshot.localizers[localeName].Localize(&sdk.LocalizeConfig{
-		MessageID: key, TemplateData: values, PluralCount: count,
-		TemplateParser: snapshot.parser,
+	localizer := sdk.NewLocalizer(message.bundle, localeName, message.defaultLocale)
+	text, actualTag, err := localizer.LocalizeWithTag(&sdk.LocalizeConfig{
+		MessageID: key, TemplateData: values, PluralCount: count, TemplateParser: message.parser,
 	})
 	if err != nil {
 		var missing *sdk.MessageNotFoundErr
 		if errors.As(err, &missing) {
-			return Result{Text: key, Locale: localeName, Revision: snapshot.revision}, ErrNotFound
+			return Result{Text: key, Locale: localeName}, ErrNotFound
 		}
 		return Result{}, ErrInvalidParams
 	}
-	return Result{Text: text, Locale: localeName, Revision: snapshot.revision}, nil
+	actualLocale := actualTag.String()
+	if actualTag == language.Und {
+		actualLocale = localeName
+	}
+	return Result{Text: text, Locale: actualLocale}, nil
 }
 
-func copyParams(snapshot *compiledCatalog, localeName string, params map[string]any) (map[string]any, error) {
-	if len(params) > MaxParams {
-		return nil, ErrLimit
-	}
-	out := make(map[string]any, len(params)+1)
-	for name, value := range params {
-		if identifier(name) != nil || name == "PluralCount" {
-			return nil, ErrInvalidParams
-		}
-		converted, err := copyParam(snapshot, localeName, value)
-		if err != nil {
-			return nil, err
-		}
-		out[name] = converted
-	}
-	return out, nil
-}
-
-func copyParam(snapshot *compiledCatalog, localeName string, value any) (any, error) {
+func copyParam(locale language.Tag, value any) (any, error) {
 	switch value := value.(type) {
 	case Money:
 		unit, scale, err := currencyScale(value.Currency)
 		if err != nil {
 			return nil, err
 		}
-		return formatMoney(snapshot.moneyFormats[localeName], value, unit, scale), nil
+		format := newMoneyLocale(locale)
+		return formatMoney(format, value, unit, scale), nil
 	case string:
-		if len(value) > MaxParamBytes || !utf8.ValidString(value) {
+		if len(value) > MaxParamBytes {
 			return nil, ErrLimit
 		}
 		return value, nil
@@ -97,24 +219,13 @@ func copyParam(snapshot *compiledCatalog, localeName string, value any) (any, er
 		}
 		return value, nil
 	default:
-		if value == nil || isNil(value) {
-			return nil, ErrInvalidParams
-		}
 		return nil, ErrInvalidParams
 	}
 }
 
 func pluralValue(value any) (any, error) {
 	switch value := value.(type) {
-	case int:
-		return value, nil
-	case int8:
-		return value, nil
-	case int16:
-		return value, nil
-	case int32:
-		return value, nil
-	case int64:
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return value, nil
 	case string:
 		if value != "" && len(value) <= MaxParamBytes {
@@ -122,4 +233,34 @@ func pluralValue(value any) (any, error) {
 		}
 	}
 	return nil, ErrInvalidParams
+}
+
+type compiledParser struct {
+	parsed map[string]sdktemplate.ParsedTemplate
+}
+
+func (p *compiledParser) Cacheable() bool { return true }
+
+func (p *compiledParser) Parse(source, _, _ string) (sdktemplate.ParsedTemplate, error) {
+	parsed, ok := p.parsed[source]
+	if !ok {
+		return nil, ErrInvalidDefinition
+	}
+	return parsed, nil
+}
+
+func (p *compiledParser) add(source string) error {
+	if _, exists := p.parsed[source]; exists {
+		return nil
+	}
+	parsed, err := (&sdktemplate.TextParser{Option: strictTemplateOption}).Parse(source, "", "")
+	if err == nil {
+		p.parsed[source] = parsed
+	}
+	return err
+}
+
+func messageCacheKey(domain, key string) string {
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(domain + "\x00" + key))
+	return messageCachePrefix + encoded
 }

@@ -4,51 +4,65 @@ package containers
 
 import (
 	"context"
-	"net"
 	"testing"
 	"time"
 
-	_ "github.com/lib/pq"
-	"github.com/moby/moby/api/types/network"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
+	"github.com/huynhanx03/go-common/pkg/testutil/postgres"
 )
 
-// StartPostgres starts an isolated PostgreSQL container for an integration
-// test and terminates it during cleanup. The returned DSN is local to the test.
+// PostgresConfig selects the PostgreSQL image, database, and credentials.
+type PostgresConfig = postgres.Config
+
+// PostgresServer owns one PostgreSQL container.
+type PostgresServer struct {
+	connection string
+	lifecycle  *lifecycle
+}
+
+// NewPostgres starts a PostgreSQL container owned by the caller.
+func NewPostgres(ctx context.Context, config PostgresConfig) (*PostgresServer, error) {
+	container, err := postgres.Start(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	return &PostgresServer{
+		connection: container.ConnectionString(),
+		lifecycle:  newLifecycle(container.Close),
+	}, nil
+}
+
+// ConnectionString returns the PostgreSQL connection URL.
+func (server *PostgresServer) ConnectionString() string { return server.connection }
+
+// SchemaForTest creates a test-owned schema on this server and returns a URL
+// whose search path isolates unqualified schema objects. It does not run
+// service migrations or isolate database-wide objects and objects explicitly
+// placed in another schema.
+func (server *PostgresServer) SchemaForTest(t testing.TB) string {
+	return postgres.CreateSchemaForTest(t, server.connection)
+}
+
+// Close terminates the PostgreSQL container.
+func (server *PostgresServer) Close(ctx context.Context) error { return server.lifecycle.Close(ctx) }
+
+// PostgresForTest starts a PostgreSQL container and closes it at test cleanup.
+func PostgresForTest(t testing.TB) *PostgresServer {
+	return PostgresForTestWithConfig(t, postgres.DefaultConfig())
+}
+
+// PostgresForTestWithConfig starts a configured PostgreSQL container for one test.
+func PostgresForTestWithConfig(t testing.TB, config PostgresConfig) *PostgresServer {
+	return forTest(t, "PostgreSQL container", 3*time.Minute, func(ctx context.Context) (*PostgresServer, error) {
+		return NewPostgres(ctx, config)
+	})
+}
+
+// Deprecated: use PostgresForTest.
 func StartPostgres(t testing.TB) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
-	configureDockerHost(t, ctx)
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        PostgresImage,
-			ExposedPorts: []string{"5432/tcp"},
-			Env: map[string]string{
-				"POSTGRES_DB":       "toggle_test",
-				"POSTGRES_USER":     "toggle_test",
-				"POSTGRES_PASSWORD": "toggle_test",
-			},
-			WaitingFor: wait.ForSQL("5432/tcp", "postgres", func(host string, port network.Port) string {
-				return "postgres://toggle_test:toggle_test@" + net.JoinHostPort(host, port.Port()) + "/toggle_test?sslmode=disable"
-			}).WithStartupTimeout(2 * time.Minute),
-		},
-		Started: true,
-	})
-	if err != nil {
-		t.Fatalf("start %s container: %v", PostgresImage, err)
-	}
-	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cleanupCancel()
-		if err := container.Terminate(cleanupCtx); err != nil {
-			t.Errorf("terminate %s container: %v", PostgresImage, err)
-		}
-	})
-	endpoint, err := container.Endpoint(ctx, "")
-	if err != nil {
-		t.Fatalf("get %s endpoint: %v", PostgresImage, err)
-	}
-	return "postgres://toggle_test:toggle_test@" + endpoint + "/toggle_test?sslmode=disable"
+	config := postgres.DefaultConfig()
+	config.Database = "toggle_test"
+	config.Username = "toggle_test"
+	config.Password = "toggle_test"
+	return PostgresForTestWithConfig(t, config).ConnectionString()
 }

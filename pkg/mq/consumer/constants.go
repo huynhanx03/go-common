@@ -5,8 +5,6 @@ import "time"
 const (
 	// MessageIDHeader carries a stable producer-assigned message ID across redrive.
 	MessageIDHeader = "message-id"
-	// OutboxMessageIDHeader preserves compatibility with existing Forge outbox records.
-	OutboxMessageIDHeader = "go-common.outbox.message-id"
 
 	defaultWorkers       = 1
 	defaultQueueCapacity = 256

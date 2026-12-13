@@ -2,7 +2,6 @@ package base62
 
 import (
 	"bytes"
-	"crypto/rand"
 	"testing"
 
 	"github.com/google/uuid"
@@ -32,23 +31,8 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRoundTripRandom(t *testing.T) {
-	for range 200 {
-		b := make([]byte, 16)
-		rand.Read(b)
-		encoded, encodeErr := Encode(b)
-		got, err := Decode(encoded)
-		if encodeErr != nil {
-			err = encodeErr
-		}
-		if err != nil || !bytes.Equal(got, b) {
-			t.Fatalf("round trip failed for %v: %v", b, err)
-		}
-	}
-}
-
 func TestUUIDRoundTrip(t *testing.T) {
-	id := uuid.Must(uuid.NewV7())
+	id := uuid.MustParse("00112233-4455-6677-8899-aabbccddeeff")
 
 	s, err := Encode(id[:])
 	if err != nil {
@@ -87,7 +71,40 @@ func TestEncodeSortsLikeBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a) == len(b) && a >= b {
+	if len(a) != len(b) {
+		t.Fatalf("equal-length inputs encoded to different lengths: %q and %q", a, b)
+	}
+	if a >= b {
 		t.Fatalf("ordering broken: %q >= %q", a, b)
 	}
+}
+
+func FuzzBase62ByteRoundTrip(f *testing.F) {
+	for _, seed := range [][]byte{
+		nil,
+		{0},
+		{0, 0, 1},
+		{1, 2, 3},
+		{0xff, 0xff, 0xff},
+		[]byte("embedded bytes"),
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, input []byte) {
+		if len(input) > 4_096 {
+			t.Skip()
+		}
+		encoded, err := Encode(input)
+		if err != nil {
+			t.Fatalf("Encode(%x): %v", input, err)
+		}
+		decoded, err := Decode(encoded)
+		if err != nil {
+			t.Fatalf("Decode(%q): %v", encoded, err)
+		}
+		if !bytes.Equal(decoded, input) {
+			t.Fatalf("round trip = %x, want %x", decoded, input)
+		}
+	})
 }

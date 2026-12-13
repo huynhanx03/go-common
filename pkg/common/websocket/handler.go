@@ -278,14 +278,14 @@ func (hub *Hub) executeHandler(invocation handlerInvocation) {
 	err := hub.invokeHandler(ctx, invocation)
 	duration := time.Since(started)
 	if err == nil {
-		log.Debug(ctx, "websocket handler completed", zap.Duration("duration", duration))
+		log.Debug(ctx, "websocket handler completed", logger.DurationMS(duration))
 		return
 	}
 	hub.metrics.inboundErrors.Add(1)
 	log.Warn(ctx,
 		"websocket handler failed",
 		zap.String("error_type", fmt.Sprintf("%T", err)),
-		zap.Duration("duration", duration),
+		logger.DurationMS(duration),
 	)
 	hub.enqueueProtocolError(invocation.connection, invocation.envelopeID, err)
 }

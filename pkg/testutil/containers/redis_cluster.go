@@ -4,6 +4,7 @@ package containers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,78 +12,81 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huynhanx03/go-common/pkg/testutil/internal/dockerhost"
 	"github.com/redis/go-redis/v9"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 const redisClusterNodeCount = 3
 
-// StartRedisCluster starts a three-master Redis Cluster for integration tests.
-// The returned client and all containers are closed when t finishes.
-func StartRedisCluster(t testing.TB) *redis.ClusterClient {
-	t.Helper()
+// RedisCluster owns the containers and client for a three-master Redis Cluster.
+type RedisCluster struct {
+	network         *testcontainers.DockerNetwork
+	networkCloser   *closeAction
+	containers      []testcontainers.Container
+	containerCloses []*closeAction
+	client          *redis.ClusterClient
+	clientCloser    *closeAction
+	lifecycle       *lifecycle
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	t.Cleanup(cancel)
-	configureDockerHost(t, ctx)
-
-	networkName := fmt.Sprintf("go-common-redis-cluster-%d", time.Now().UnixNano())
-	dockerNetwork, err := testcontainers.GenericNetwork(ctx, testcontainers.GenericNetworkRequest{
-		NetworkRequest: testcontainers.NetworkRequest{Name: networkName, Driver: "bridge"},
-	})
+// NewRedisCluster starts a three-master Redis Cluster owned by the caller.
+func NewRedisCluster(ctx context.Context) (_ *RedisCluster, retErr error) {
+	dockerhost.Ensure(ctx)
+	dockerNetwork, err := network.New(ctx)
 	if err != nil {
-		t.Fatalf("create Redis Cluster network: %v", err)
+		return nil, fmt.Errorf("create Redis Cluster network: %w", err)
 	}
-	t.Cleanup(func() {
-		if err := dockerNetwork.Remove(context.Background()); err != nil {
-			t.Errorf("remove Redis Cluster network: %v", err)
-		}
-	})
 
-	containers := make([]testcontainers.Container, redisClusterNodeCount)
+	cluster := &RedisCluster{
+		network:       dockerNetwork,
+		networkCloser: newCloseAction(dockerNetwork.Remove),
+	}
+	cluster.lifecycle = newLifecycle(cluster.closeResources)
+	started := false
+	defer func() {
+		if !started {
+			if err := cleanupFailedResource(cluster.Close); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("clean up partial Redis Cluster: %w", err))
+			}
+		}
+	}()
+
 	addresses := make([]string, redisClusterNodeCount)
 	internalAddresses := make(map[string]string, redisClusterNodeCount)
 	for i := range redisClusterNodeCount {
 		alias := fmt.Sprintf("redis-node-%d", i)
-		container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-			ContainerRequest: testcontainers.ContainerRequest{
-				Image:          RedisImage,
-				ExposedPorts:   []string{"6379/tcp"},
-				Networks:       []string{networkName},
-				NetworkAliases: map[string][]string{networkName: {alias}},
-				Cmd: []string{
-					"redis-server", "--bind", "0.0.0.0", "--protected-mode", "no",
-					"--port", "6379", "--cluster-enabled", "yes",
-					"--cluster-config-file", "nodes.conf", "--cluster-node-timeout", "5000",
-					"--appendonly", "no",
-				},
-				WaitingFor: wait.ForLog("Ready to accept connections").WithStartupTimeout(90 * time.Second),
-			},
-			Started: true,
-		})
+		container, err := testcontainers.Run(ctx, RedisImage,
+			network.WithNetwork([]string{alias}, dockerNetwork),
+			testcontainers.WithExposedPorts("6379/tcp"),
+			testcontainers.WithCmd(
+				"redis-server", "--bind", "0.0.0.0", "--protected-mode", "no",
+				"--port", "6379", "--cluster-enabled", "yes",
+				"--cluster-config-file", "nodes.conf", "--cluster-node-timeout", "5000",
+				"--appendonly", "no",
+			),
+			testcontainers.WithWaitStrategy(wait.ForLog("Ready to accept connections").WithStartupTimeout(90*time.Second)),
+		)
 		if err != nil {
-			t.Fatalf("start Redis Cluster node %d: %v", i, err)
+			return nil, fmt.Errorf("start Redis Cluster node %d: %w", i, err)
 		}
-		containers[i] = container
-		t.Cleanup(func() {
-			if err := container.Terminate(context.Background()); err != nil {
-				t.Errorf("terminate Redis Cluster node %d: %v", i, err)
-			}
-		})
+		cluster.containers = append(cluster.containers, container)
+		cluster.containerCloses = append(cluster.containerCloses, newCloseAction(terminateContainer(container)))
 
 		addresses[i], err = container.Endpoint(ctx, "")
 		if err != nil {
-			t.Fatalf("get Redis Cluster node %d endpoint: %v", i, err)
+			return nil, fmt.Errorf("get Redis Cluster node %d endpoint: %w", i, err)
 		}
 		inspect, err := container.Inspect(ctx)
 		if err != nil {
-			t.Fatalf("inspect Redis Cluster node %d: %v", i, err)
+			return nil, fmt.Errorf("inspect Redis Cluster node %d: %w", i, err)
 		}
-		internalIP := inspect.NetworkSettings.Networks[networkName].IPAddress
+		internalIP := inspect.NetworkSettings.Networks[dockerNetwork.Name].IPAddress
 		_, port, err := net.SplitHostPort(addresses[i])
 		if err != nil {
-			t.Fatalf("parse Redis Cluster endpoint %q: %v", addresses[i], err)
+			return nil, fmt.Errorf("parse Redis Cluster endpoint %q: %w", addresses[i], err)
 		}
 		internalAddresses[net.JoinHostPort(internalIP.String(), "6379")] = net.JoinHostPort(hostname(addresses[i]), port)
 	}
@@ -92,39 +96,39 @@ func StartRedisCluster(t testing.TB) *redis.ClusterClient {
 		createCommand = append(createCommand, fmt.Sprintf("redis-node-%d:6379", i))
 	}
 	createCommand = append(createCommand, "--cluster-replicas", "0", "--cluster-yes")
-	exitCode, output, err := containers[0].Exec(ctx, createCommand)
+	exitCode, output, err := cluster.containers[0].Exec(ctx, createCommand)
 	if err != nil {
-		t.Fatalf("create Redis Cluster: %v", err)
+		return nil, fmt.Errorf("create Redis Cluster: %w", err)
 	}
 	clusterOutput, err := io.ReadAll(output)
 	if err != nil {
-		t.Fatalf("read Redis Cluster creation output: %v", err)
+		return nil, fmt.Errorf("read Redis Cluster creation output: %w", err)
 	}
 	if exitCode != 0 {
-		t.Fatalf("create Redis Cluster exited with %d: %s", exitCode, strings.TrimSpace(string(clusterOutput)))
+		return nil, fmt.Errorf("create Redis Cluster exited with %d: %s", exitCode, strings.TrimSpace(string(clusterOutput)))
 	}
 
 	bootstrap := redis.NewClient(&redis.Options{Addr: addresses[0]})
-	t.Cleanup(func() { _ = bootstrap.Close() })
+	defer bootstrap.Close()
 	if err := waitForRedisCluster(ctx, addresses); err != nil {
-		t.Fatalf("wait for Redis Cluster readiness: %v", err)
+		return nil, fmt.Errorf("wait for Redis Cluster readiness: %w", err)
 	}
 	slots, err := bootstrap.ClusterSlots(ctx).Result()
 	if err != nil {
-		t.Fatalf("read Redis Cluster slots: %v", err)
+		return nil, fmt.Errorf("read Redis Cluster slots: %w", err)
 	}
 	for slotIndex := range slots {
 		for nodeIndex := range slots[slotIndex].Nodes {
 			originalAddress := slots[slotIndex].Nodes[nodeIndex].Addr
 			mappedAddress, ok := internalAddresses[originalAddress]
 			if !ok {
-				t.Fatalf("Redis Cluster advertised unmapped node address %q", originalAddress)
+				return nil, fmt.Errorf("Redis Cluster advertised unmapped node address %q", originalAddress)
 			}
 			slots[slotIndex].Nodes[nodeIndex].Addr = mappedAddress
 		}
 	}
 
-	clusterClient := redis.NewClusterClient(&redis.ClusterOptions{
+	cluster.client = redis.NewClusterClient(&redis.ClusterOptions{
 		Addrs: addresses,
 		ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
 			mappedSlots := make([]redis.ClusterSlot, len(slots))
@@ -135,16 +139,44 @@ func StartRedisCluster(t testing.TB) *redis.ClusterClient {
 			return mappedSlots, nil
 		},
 	})
-	if err := clusterClient.Ping(ctx).Err(); err != nil {
-		_ = clusterClient.Close()
-		t.Fatalf("connect to Redis Cluster: %v", err)
+	cluster.clientCloser = newCloseAction(func(context.Context) error { return cluster.client.Close() })
+	if err := cluster.client.Ping(ctx).Err(); err != nil {
+		return nil, fmt.Errorf("connect to Redis Cluster: %w", err)
 	}
-	t.Cleanup(func() {
-		if err := clusterClient.Close(); err != nil {
-			t.Errorf("close Redis Cluster client: %v", err)
-		}
-	})
-	return clusterClient
+
+	started = true
+	return cluster, nil
+}
+
+// Client returns the Redis Cluster client owned by this resource.
+func (cluster *RedisCluster) Client() *redis.ClusterClient { return cluster.client }
+
+// Close closes the client, containers, and network.
+func (cluster *RedisCluster) Close(ctx context.Context) error { return cluster.lifecycle.Close(ctx) }
+
+func (cluster *RedisCluster) closeResources(ctx context.Context) error {
+	closers := make([]func(context.Context) error, 0, len(cluster.containerCloses)+2)
+	if cluster.networkCloser != nil {
+		closers = append(closers, cluster.networkCloser.Close)
+	}
+	for _, closeAction := range cluster.containerCloses {
+		closers = append(closers, closeAction.Close)
+	}
+	if cluster.clientCloser != nil {
+		closers = append(closers, cluster.clientCloser.Close)
+	}
+	return closeReverse(ctx, closers...)
+}
+
+// RedisClusterForTest starts Redis Cluster and closes it at test cleanup.
+func RedisClusterForTest(t testing.TB) *RedisCluster {
+	return forTest(t, "Redis Cluster", 4*time.Minute, NewRedisCluster)
+}
+
+// Deprecated: use RedisClusterForTest.
+func StartRedisCluster(t testing.TB) *redis.ClusterClient {
+	t.Helper()
+	return RedisClusterForTest(t).Client()
 }
 
 func waitForRedisCluster(ctx context.Context, addresses []string) error {

@@ -1,5 +1,7 @@
 package payment
 
+import "github.com/huynhanx03/go-common/pkg/money"
+
 // CheckoutStatus is the neutral status of a hosted checkout session.
 type CheckoutStatus string
 
@@ -31,8 +33,8 @@ type Checkout struct {
 	PaymentIntentRef   string
 	ClientReferenceID  string
 	Metadata           map[string]string
-	AmountTotal        Money
-	AmountTax          Money
+	AmountTotal        money.Money
+	AmountTax          money.Money
 }
 
 // Confirmed reports whether the session finished successfully.
@@ -57,7 +59,7 @@ type CheckoutLineItem struct {
 // OneTimeLineItem is one ad-hoc priced line of a one-time checkout. Its price is
 // defined inline rather than referencing the catalog.
 type OneTimeLineItem struct {
-	Amount      Money
+	Amount      money.Money
 	ProductName string
 	Quantity    int64
 }

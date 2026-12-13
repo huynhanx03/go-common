@@ -181,7 +181,7 @@ func testRedisScripts(t *testing.T, ctx context.Context, engine *RedisEngine) {
 func TestRunScriptRedisCluster(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	t.Cleanup(cancel)
-	clusterClient := containers.StartRedisCluster(t)
+	clusterClient := containers.RedisClusterForTest(t).Client()
 	engine := &RedisEngine{client: clusterClient, namespace: "redis-script-cluster"}
 
 	t.Run("keys in one final hash slot execute atomically", func(t *testing.T) {
@@ -357,8 +357,11 @@ func assertKeyMissing(t *testing.T, ctx context.Context, engine *RedisEngine, ke
 
 func waitForScriptKeyExpiry(t *testing.T, ctx context.Context, engine *RedisEngine, key string, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
 		count, err := engine.client.Exists(ctx, engine.scopedKey(key)).Result()
 		if err != nil {
 			t.Fatalf("EXISTS() error = %v", err)
@@ -366,7 +369,12 @@ func waitForScriptKeyExpiry(t *testing.T, ctx context.Context, engine *RedisEngi
 		if count == 0 {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatalf("marker %q did not expire within %s", key, timeout)
+		case <-ctx.Done():
+			t.Fatalf("context ended while waiting for marker %q to expire: %v", key, ctx.Err())
+		}
 	}
-	t.Fatalf("marker %q did not expire within %s", key, timeout)
 }

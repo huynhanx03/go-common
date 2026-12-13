@@ -3,6 +3,8 @@ package stripe
 import (
 	"context"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/common/apperr"
 	"github.com/huynhanx03/go-common/pkg/payment"
 	stripesdk "github.com/stripe/stripe-go/v87"
@@ -183,9 +185,9 @@ func checkoutToNeutral(src *stripesdk.CheckoutSession) *payment.Checkout {
 	return out
 }
 
-func checkoutTax(src *stripesdk.CheckoutSession) payment.Money {
+func checkoutTax(src *stripesdk.CheckoutSession) money.Money {
 	if src.TotalDetails == nil {
-		return payment.NewMoney(0, string(src.Currency))
+		return money.New(0, string(src.Currency))
 	}
 
 	return moneyOf(src.TotalDetails.AmountTax, src.Currency)

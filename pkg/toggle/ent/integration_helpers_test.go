@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect"
 	"github.com/huynhanx03/go-common/pkg/settings"
 	enttest "github.com/huynhanx03/go-common/pkg/testutil/ent"
+	"github.com/huynhanx03/go-common/pkg/testutil/postgres"
 	"github.com/huynhanx03/go-common/pkg/toggle"
 	"github.com/huynhanx03/go-common/pkg/toggle/core"
 	toggleent "github.com/huynhanx03/go-common/pkg/toggle/ent"
@@ -22,19 +23,20 @@ var postgresScope = toggle.Scope{Namespace: "billing", Environment: "test"}
 
 func newPostgres(t *testing.T) (*sql.DB, dialect.Driver, *toggleent.Store, *toggle.Manager) {
 	t.Helper()
-	db, driver := enttest.OpenPostgres(t)
+	testSchema := postgres.CreateSchemaForTest(t, sharedPostgres.ConnectionString())
+	db, driver := enttest.OpenPostgresWithDSN(t, testSchema)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := createToggleSchema(ctx, db); err != nil {
-		t.Fatalf("create toggle test schema: %v", err)
+		t.Fatalf("create toggle tables in test schema: %v", err)
 	}
 	store, err := toggleent.NewStore(driver)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("create Ent toggle store: %v", err)
 	}
 	manager, err := toggle.NewManager(store)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("create toggle manager: %v", err)
 	}
 	return db, driver, store, manager
 }
@@ -63,10 +65,12 @@ func createToggleSchema(ctx context.Context, db *sql.DB) error {
 			CONSTRAINT flag_namespace_environment_key UNIQUE (namespace, environment, key)
 		)`, core.MaxIdentifierLength, core.MaxIdentifierLength, core.MaxIdentifierLength, core.MaxFlagDescriptionLength)
 	if _, err := db.ExecContext(ctx, scopeTable); err != nil {
-		return err
+		return fmt.Errorf("create toggle_scopes table: %w", err)
 	}
-	_, err := db.ExecContext(ctx, flagTable)
-	return err
+	if _, err := db.ExecContext(ctx, flagTable); err != nil {
+		return fmt.Errorf("create toggle_flags table: %w", err)
+	}
+	return nil
 }
 
 func integrationFlag(key string, enabled bool) toggle.Flag {
@@ -100,7 +104,7 @@ func newEntClient(t *testing.T, source toggle.Source, refresh time.Duration) tog
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if err := client.Close(ctx); err != nil {
+		if err := client.Shutdown(ctx); err != nil {
 			t.Errorf("close Unleash client: %v", err)
 		}
 	})

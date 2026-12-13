@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 	jsoncodec "github.com/huynhanx03/go-common/pkg/encoding/json"
 )
 
@@ -16,8 +17,7 @@ func identifier(value string, limit int, category error) error {
 		return category
 	}
 	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') {
+		if !commonbytes.IsASCIIIdentifierByte(value[i]) {
 			return category
 		}
 	}

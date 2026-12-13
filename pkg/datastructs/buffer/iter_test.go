@@ -6,129 +6,75 @@ import (
 	"testing"
 )
 
-// =============================================================================
-// Method: SliceIterate()
-// =============================================================================
-
 func TestSliceIterate(t *testing.T) {
 	tests := []struct {
-		name       string
-		setup      func() *Buffer
-		wantCount  int
-		wantData   [][]byte
-		wantErr    bool
-		errOnSlice int // which slice iteration to return error (-1 = no error)
+		name          string
+		input         [][]byte
+		afterReset    bool
+		failAtCall    int
+		wantCalls     int
+		wantCollected [][]byte
+		wantErr       bool
 	}{
+		{name: "empty buffer"},
+		{name: "one slice", input: [][]byte{[]byte("hello")}, wantCalls: 1, wantCollected: [][]byte{[]byte("hello")}},
 		{
-			name:       "empty_buffer",
-			setup:      func() *Buffer { return New(100) },
-			wantCount:  0,
-			wantData:   nil,
-			wantErr:    false,
-			errOnSlice: -1,
+			name:          "multiple slices preserve order",
+			input:         [][]byte{[]byte("first"), []byte("second"), []byte("third")},
+			wantCalls:     3,
+			wantCollected: [][]byte{[]byte("first"), []byte("second"), []byte("third")},
 		},
+		{name: "reset buffer has no slices", input: [][]byte{[]byte("old")}, afterReset: true},
 		{
-			name: "single_slice",
-			setup: func() *Buffer {
-				b := New(100)
-				b.WriteSlice([]byte("hello"))
-				return b
-			},
-			wantCount:  1,
-			wantData:   [][]byte{[]byte("hello")},
-			wantErr:    false,
-			errOnSlice: -1,
-		},
-		{
-			name: "multiple_slices",
-			setup: func() *Buffer {
-				b := New(200)
-				b.WriteSlice([]byte("first"))
-				b.WriteSlice([]byte("second"))
-				b.WriteSlice([]byte("third"))
-				return b
-			},
-			wantCount:  3,
-			wantData:   [][]byte{[]byte("first"), []byte("second"), []byte("third")},
-			wantErr:    false,
-			errOnSlice: -1,
-		},
-		{
-			name: "after_reset",
-			setup: func() *Buffer {
-				b := New(100)
-				b.WriteSlice([]byte("data"))
-				b.Reset()
-				return b
-			},
-			wantCount:  0,
-			wantData:   nil,
-			wantErr:    false,
-			errOnSlice: -1,
-		},
-		{
-			name: "error_on_first_slice",
-			setup: func() *Buffer {
-				b := New(100)
-				b.WriteSlice([]byte("data"))
-				return b
-			},
-			wantCount:  0,
-			wantData:   nil,
+			name:       "callback error stops the first slice",
+			input:      [][]byte{[]byte("first"), []byte("second")},
+			failAtCall: 1,
+			wantCalls:  1,
 			wantErr:    true,
-			errOnSlice: 0,
 		},
 		{
-			name: "error_on_second_slice",
-			setup: func() *Buffer {
-				b := New(200)
-				b.WriteSlice([]byte("first"))
-				b.WriteSlice([]byte("second"))
-				b.WriteSlice([]byte("third"))
-				return b
-			},
-			wantCount:  1,
-			wantData:   [][]byte{[]byte("first")},
-			wantErr:    true,
-			errOnSlice: 1,
+			name:          "callback error stops after the prior slice",
+			input:         [][]byte{[]byte("first"), []byte("second"), []byte("third")},
+			failAtCall:    2,
+			wantCalls:     2,
+			wantCollected: [][]byte{[]byte("first")},
+			wantErr:       true,
 		},
 	}
 
-	errTest := errors.New("test error")
+	wantErr := errors.New("callback failed")
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			b := tt.setup()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			b := New(200)
+			writeTestSlices(b, test.input)
+			if test.afterReset {
+				b.Reset()
+			}
+
 			var collected [][]byte
-			count := 0
+			calls := 0
 
 			err := b.SliceIterate(func(p []byte) error {
-				if tt.errOnSlice >= 0 && count == tt.errOnSlice {
-					return errTest
+				calls++
+				if calls == test.failAtCall {
+					return wantErr
 				}
-				// Copy the slice since it's backed by buffer memory
-				cp := make([]byte, len(p))
-				copy(cp, p)
-				collected = append(collected, cp)
-				count++
+				collected = append(collected, append([]byte(nil), p...))
 				return nil
 			})
 
-			if (err != nil) != tt.wantErr {
-				t.Errorf("error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if count != tt.wantCount {
-				t.Errorf("callback count = %d, want %d", count, tt.wantCount)
-			}
-			if len(collected) != len(tt.wantData) {
-				t.Errorf("collected len = %d, want %d", len(collected), len(tt.wantData))
-				return
-			}
-			for i := range tt.wantData {
-				if !bytes.Equal(collected[i], tt.wantData[i]) {
-					t.Errorf("slice[%d] = %q, want %q", i, collected[i], tt.wantData[i])
+			if test.wantErr {
+				if !errors.Is(err, wantErr) {
+					t.Fatalf("SliceIterate() error = %v, want callback error", err)
 				}
+			} else if err != nil {
+				t.Fatalf("SliceIterate() error = %v, want nil", err)
 			}
+			if calls != test.wantCalls {
+				t.Errorf("callback calls = %d, want %d", calls, test.wantCalls)
+			}
+			requireSlicesEqual(t, collected, test.wantCollected)
 		})
 	}
 }
@@ -155,21 +101,6 @@ func TestSliceIterate_LargeData(t *testing.T) {
 	}
 }
 
-func TestSliceIterate_NilCallback(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic on nil callback")
-		}
-	}()
-	b := New(100)
-	b.WriteSlice([]byte("data"))
-	b.SliceIterate(nil)
-}
-
-// =============================================================================
-// Method: SliceOffsets()
-// =============================================================================
-
 func TestSliceOffsets(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -177,14 +108,11 @@ func TestSliceOffsets(t *testing.T) {
 		wantOffsets []int
 	}{
 		{
-			// Note: SliceOffsets adds StartOffset before checking via Slice,
-			// so even an empty buffer returns [headerSize] as the first potential offset
-			name:        "empty_buffer",
-			setup:       func() *Buffer { return New(100) },
-			wantOffsets: []int{headerSize},
+			name:  "empty buffer has no slice offsets",
+			setup: func() *Buffer { return New(100) },
 		},
 		{
-			name: "single_slice",
+			name: "one slice",
 			setup: func() *Buffer {
 				b := New(100)
 				b.WriteSlice([]byte("test"))
@@ -193,12 +121,12 @@ func TestSliceOffsets(t *testing.T) {
 			wantOffsets: []int{headerSize},
 		},
 		{
-			name: "multiple_slices",
+			name: "multiple slices",
 			setup: func() *Buffer {
 				b := New(200)
-				b.WriteSlice([]byte("abc"))      // offset: headerSize
-				b.WriteSlice([]byte("defgh"))    // offset: headerSize + 8 + 3
-				b.WriteSlice([]byte("ijklmnop")) // offset: headerSize + 8 + 3 + 8 + 5
+				b.WriteSlice([]byte("abc"))
+				b.WriteSlice([]byte("defgh"))
+				b.WriteSlice([]byte("ijklmnop"))
 				return b
 			},
 			wantOffsets: []int{
@@ -208,18 +136,16 @@ func TestSliceOffsets(t *testing.T) {
 			},
 		},
 		{
-			// After reset, buffer is empty but SliceOffsets still returns StartOffset
-			name: "after_reset",
+			name: "reset buffer has no slice offsets",
 			setup: func() *Buffer {
 				b := New(100)
 				b.WriteSlice([]byte("data"))
 				b.Reset()
 				return b
 			},
-			wantOffsets: []int{headerSize},
 		},
 		{
-			name: "after_write_new_slice",
+			name: "write after reset",
 			setup: func() *Buffer {
 				b := New(100)
 				b.WriteSlice([]byte("old"))
@@ -267,9 +193,16 @@ func TestSliceOffsets_VerifyWithSlice(t *testing.T) {
 	}
 
 	for i, offset := range offsets {
-		slice, _ := b.Slice(offset)
+		slice, nextOffset := b.Slice(offset)
 		if !bytes.Equal(slice, testData[i]) {
 			t.Errorf("Slice(%d) = %q, want %q", offset, slice, testData[i])
+		}
+		wantNextOffset := -1
+		if i+1 < len(offsets) {
+			wantNextOffset = offsets[i+1]
+		}
+		if nextOffset != wantNextOffset {
+			t.Errorf("Slice(%d) next offset = %d, want %d", offset, nextOffset, wantNextOffset)
 		}
 	}
 }

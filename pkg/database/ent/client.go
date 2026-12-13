@@ -3,6 +3,7 @@ package ent
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -53,7 +54,7 @@ func NewDriver(cfg settings.Database) (*entsql.Driver, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
-		return nil, fmt.Errorf("failed to ping database: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to ping database: %w", err), db.Close())
 	}
 
 	// Create Ent driver

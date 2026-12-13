@@ -41,17 +41,17 @@ func TestGeneratedBulkHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log, err := logger.NewLogger(logger.LoggerConfig{Mode: settings.EnvDev, Env: settings.EnvDev, Service: "bulk-integration"})
+	log, err := logger.NewLogger(settings.Logger{Environment: settings.EnvDev, Service: "bulk-integration"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = log.Sync() })
-	dependencies, closeDependencies, err := newDomainDependencies(driver, log)
+	t.Cleanup(func() { _ = log.Shutdown(context.Background()) })
+	dependencies, shutdownDependencies, err := newDomainDependencies(driver, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := closeDependencies(); err != nil {
+		if err := shutdownDependencies(ctx); err != nil {
 			t.Error(err)
 		}
 	})
@@ -122,8 +122,8 @@ func TestGeneratedBulkHTTP(t *testing.T) {
 		}
 		return "allowed-bulk", true
 	})
-	beforeProducts, err := client.Product.Query().Count(ctx)
-	if err != nil {
+	var beforeProducts int
+	if err := driver.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM products").Scan(&beforeProducts); err != nil {
 		t.Fatal(err)
 	}
 	failedCreate := request(http.MethodPost, productPath+"/create-bulk", map[string]any{"items": []any{map[string]any{}, map[string]any{}}})
@@ -131,8 +131,8 @@ func TestGeneratedBulkHTTP(t *testing.T) {
 	if failedCreate.Code < 400 {
 		t.Fatalf("constraint-breaking CreateBulk status = %d, body = %s", failedCreate.Code, failedCreate.Body)
 	}
-	afterFailedCreate, err := client.Product.Query().Count(ctx)
-	if err != nil {
+	var afterFailedCreate int
+	if err := driver.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM products").Scan(&afterFailedCreate); err != nil {
 		t.Fatal(err)
 	}
 	if afterFailedCreate != beforeProducts {

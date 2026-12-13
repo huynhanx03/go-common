@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/common/apperr"
 	"github.com/huynhanx03/go-common/pkg/payment"
 	stripesdk "github.com/stripe/stripe-go/v87"
@@ -223,9 +225,9 @@ func invoiceToNeutral(src *stripesdk.Invoice) *payment.Invoice {
 
 // invoiceTaxToNeutral sums the invoice's total taxes and returns the total plus
 // the per-jurisdiction breakdown.
-func invoiceTaxToNeutral(src *stripesdk.Invoice) (payment.Money, []payment.TaxAmount) {
+func invoiceTaxToNeutral(src *stripesdk.Invoice) (money.Money, []payment.TaxAmount) {
 	if len(src.TotalTaxes) == 0 {
-		return payment.NewMoney(0, string(src.Currency)), nil
+		return money.New(0, string(src.Currency)), nil
 	}
 
 	breakdown := make([]payment.TaxAmount, 0, len(src.TotalTaxes))
@@ -245,7 +247,7 @@ func invoiceTaxToNeutral(src *stripesdk.Invoice) (payment.Money, []payment.TaxAm
 		})
 	}
 
-	return payment.NewMoney(total, string(src.Currency)), breakdown
+	return money.New(total, string(src.Currency)), breakdown
 }
 
 func invoiceTotalTaxRateRef(tax *stripesdk.InvoiceTotalTax) string {
