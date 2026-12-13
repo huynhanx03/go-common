@@ -203,13 +203,15 @@ func (c *Cache) DeleteAll(ctx context.Context, keys ...string) error {
 	return errors.Join(append(errs, c.tiers.revokeMany(ctx, unique...))...)
 }
 
-func (t tierCoordinator) close() {
+func (t tierCoordinator) shutdown(ctx context.Context) error {
+	var errs []error
 	if t.l1 != nil {
-		t.l1.Close()
+		errs = append(errs, t.l1.Shutdown(ctx))
 	}
 	if t.l2 != nil {
-		t.l2.Close()
+		errs = append(errs, t.l2.Shutdown(ctx))
 	}
+	return errors.Join(errs...)
 }
 
 func (t tierCoordinator) reportError(ctx context.Context, operation string, err error) {

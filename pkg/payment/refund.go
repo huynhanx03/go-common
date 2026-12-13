@@ -1,5 +1,7 @@
 package payment
 
+import "github.com/huynhanx03/go-common/pkg/money"
+
 // RefundStatus is the neutral status of a refund.
 type RefundStatus string
 
@@ -16,7 +18,7 @@ type Refund struct {
 	Ref              string
 	PaymentIntentRef string
 	Status           RefundStatus
-	Amount           Money
+	Amount           money.Money
 	FailureReason    string
 }
 
@@ -70,7 +72,7 @@ type FullRefund struct {
 // whole amount is better expressed with FullRefund.
 type PartialRefund struct {
 	PaymentIntentRef string
-	Amount           Money
+	Amount           money.Money
 	Reason           RefundReason
 	IdempotencyKey   string
 }

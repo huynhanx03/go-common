@@ -34,13 +34,13 @@ temporalClient, err := temporal.Dial(ctx, log, settings.Temporal{
 if err != nil {
 	return err
 }
-defer temporalClient.Close()
 
 jobs, err := temporal.NewWorker(temporalClient, settings.TemporalWorker{
 	Name:      "booking-worker",
 	TaskQueue: "booking-operations",
 }, worker.Options{})
 if err != nil {
+	_ = temporalClient.Shutdown(context.Background())
 	return err
 }
 jobs.SDK().RegisterWorkflow(booking.Wakeup)
@@ -48,9 +48,17 @@ jobs.SDK().RegisterActivity(booking.Activities)
 
 runner, err := lifecycle.New(log, lifecycle.Options{})
 if err != nil {
+	_ = temporalClient.Shutdown(context.Background())
+	return err
+}
+if err := runner.AddCleanup("temporal-client", func(ctx context.Context) error {
+	return temporalClient.Shutdown(ctx)
+}); err != nil {
+	_ = temporalClient.Shutdown(context.Background())
 	return err
 }
 if err := runner.Add(jobs, lifecycle.ComponentOptions{Required: true}); err != nil {
+	_ = runner.Shutdown(context.WithoutCancel(ctx))
 	return err
 }
 if err := runner.Run(ctx); err != nil {
@@ -58,9 +66,10 @@ if err := runner.Run(ctx); err != nil {
 }
 ```
 
-`Runner.Run` stops workers before returning, so the deferred close releases the
-shared client afterward. `Shutdown` is bounded by the configured worker budget.
-It cannot forcibly stop an Activity that ignores cancellation.
+The client cleanup is registered before the worker, so reverse shutdown drains
+the worker and then closes its client. `Runner.Run` completes both steps before
+returning. Shutdown is bounded by the configured worker budget; it cannot
+forcibly stop an Activity that ignores cancellation.
 
 ## Recurring and delayed work
 

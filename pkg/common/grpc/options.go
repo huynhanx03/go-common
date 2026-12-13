@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 	"github.com/huynhanx03/go-common/pkg/logger"
 	"github.com/huynhanx03/go-common/pkg/security"
 )
@@ -90,18 +91,13 @@ type PermissionResolver func(
 func validMetadataKey(value string) bool {
 	if value == "" ||
 		len(value) > maxMetadataKeyBytes ||
-		value != strings.ToLower(value) ||
 		strings.HasPrefix(value, "grpc-") {
 		return false
 	}
 	for index := 0; index < len(value); index++ {
-		character := value[index]
-		if (character >= 'a' && character <= 'z') ||
-			(character >= '0' && character <= '9') ||
-			character == '.' || character == '_' || character == '-' {
-			continue
+		if !commonbytes.IsASCIILowerNameByte(value[index]) {
+			return false
 		}
-		return false
 	}
 	return true
 }
@@ -111,13 +107,9 @@ func validToken(value string, maximum int) bool {
 		return false
 	}
 	for index := 0; index < len(value); index++ {
-		character := value[index]
-		if (character >= 'a' && character <= 'z') ||
-			(character >= '0' && character <= '9') ||
-			character == '-' || character == '_' || character == '.' {
-			continue
+		if !commonbytes.IsASCIILowerNameByte(value[index]) {
+			return false
 		}
-		return false
 	}
 	return true
 }

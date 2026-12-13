@@ -190,7 +190,7 @@ func TestConsumerGroupReportsConsumeFailureAndStopsBackoffOnCancellation(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer runtime.Close(context.Background())
+	defer runtime.Shutdown(context.Background())
 	reported := make(chan error, 1)
 	if err := group.StartWithRuntime(ctx, []string{"events"}, runtime, func(err error) {
 		reported <- err
@@ -233,7 +233,7 @@ func TestConsumerGroupRetriesConsumeFailureAfterBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer runtime.Close(context.Background())
+	defer runtime.Shutdown(context.Background())
 	reported := make(chan error, 1)
 	if err := group.StartWithRuntime(ctx, []string{"events"}, runtime, func(err error) {
 		reported <- err

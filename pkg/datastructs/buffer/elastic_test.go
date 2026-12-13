@@ -56,7 +56,7 @@ func TestElastic_NewElastic(t *testing.T) {
 
 func TestElastic_Read(t *testing.T) {
 	t.Run("nil_input", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		n, err := eb.Read(nil)
 		if n != 0 || err != nil {
 			t.Errorf("Read(nil) = %d, %v; want 0, nil", n, err)
@@ -64,7 +64,7 @@ func TestElastic_Read(t *testing.T) {
 	})
 
 	t.Run("empty_slice", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		n, err := eb.Read([]byte{})
 		if n != 0 || err != nil {
 			t.Errorf("Read(empty) = %d, %v; want 0, nil", n, err)
@@ -72,43 +72,36 @@ func TestElastic_Read(t *testing.T) {
 	})
 
 	t.Run("empty_buffer", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		buf := make([]byte, 10)
 		n, err := eb.Read(buf)
-		// ElasticRing returns ErrRingEmpty when empty
 		if n != 0 {
 			t.Errorf("Read(empty buffer) n = %d; want 0", n)
 		}
-		if err == nil {
-			t.Error("Read(empty buffer) expected error, got nil")
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("Read(empty buffer) error = %v; want io.EOF", err)
 		}
 	})
 
 	t.Run("happy_path_ring_only", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello world")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
 		buf := make([]byte, len(data))
-		n, err := eb.Read(buf)
-		if err != nil {
-			t.Errorf("Read() error = %v", err)
-		}
-		if n != len(data) {
-			t.Errorf("Read() n = %d; want %d", n, len(data))
-		}
-		if !bytes.Equal(buf, data) {
-			t.Errorf("Read() got %q; want %q", buf, data)
+		n := mustElasticRead(t, eb, buf)
+		if n != len(data) || !bytes.Equal(buf, data) {
+			t.Fatalf("Read() = (%d, %q); want (%d, %q)", n, buf, len(data), data)
 		}
 	})
 
 	t.Run("partial_read", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello world")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
 		buf := make([]byte, 5)
-		n, _ := eb.Read(buf)
+		n := mustElasticRead(t, eb, buf)
 		if n != 5 {
 			t.Errorf("Read() n = %d; want 5", n)
 		}
@@ -119,41 +112,42 @@ func TestElastic_Read(t *testing.T) {
 
 	t.Run("span_ring_and_list", func(t *testing.T) {
 		// Create buffer with small static limit to force overflow
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		ringData := []byte("ring")
 		listData := []byte("list_overflow")
 
 		// Write ring data
-		_, _ = eb.Write(ringData)
+		mustElasticWrite(t, eb, ringData)
 		// Fill ring to capacity, then overflow to list
-		_, _ = eb.Write(make([]byte, 10))
-		_, _ = eb.Write(listData)
+		mustElasticWrite(t, eb, make([]byte, 10))
+		mustElasticWrite(t, eb, listData)
 
-		// Read all data
+		// Read both tiers and verify FIFO ordering across the boundary.
 		buf := make([]byte, 100)
-		n, _ := eb.Read(buf)
-		if n == 0 {
-			t.Error("Read() expected data spanning ring and list")
+		n := mustElasticRead(t, eb, buf)
+		want := append(append(append([]byte(nil), ringData...), make([]byte, 10)...), listData...)
+		if n != len(want) || !bytes.Equal(buf[:n], want) {
+			t.Fatalf("Read() = (%d, %q); want (%d, %q)", n, buf[:n], len(want), want)
 		}
 	})
 
 	t.Run("list_only", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Fill ring completely
-		_, _ = eb.Write(make([]byte, 10))
+		mustElasticWrite(t, eb, make([]byte, 10))
 		// Add to list
 		listData := []byte("list data")
-		_, _ = eb.Write(listData)
+		mustElasticWrite(t, eb, listData)
 
 		// Drain ring first
 		ringBuf := make([]byte, 10)
-		_, _ = eb.Read(ringBuf)
+		mustElasticRead(t, eb, ringBuf)
 
 		// Now read from list
 		buf := make([]byte, 20)
-		n, _ := eb.Read(buf)
-		if n != len(listData) {
-			t.Errorf("Read() from list n = %d; want %d", n, len(listData))
+		n := mustElasticRead(t, eb, buf)
+		if n != len(listData) || !bytes.Equal(buf[:n], listData) {
+			t.Fatalf("Read() from list = (%d, %q); want (%d, %q)", n, buf[:n], len(listData), listData)
 		}
 	})
 }
@@ -164,65 +158,56 @@ func TestElastic_Read(t *testing.T) {
 
 func TestElastic_Peek(t *testing.T) {
 	t.Run("happy_path", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello world")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
 		slices, err := eb.Peek(5)
 		if err != nil {
 			t.Errorf("Peek() error = %v", err)
 		}
 
-		var total int
-		for _, s := range slices {
-			total += len(s)
+		if got, want := bytes.Join(slices, nil), []byte("hello"); !bytes.Equal(got, want) {
+			t.Fatalf("Peek(5) = %q; want %q", got, want)
 		}
-		if total < 5 {
-			t.Errorf("Peek(5) got %d bytes; want 5", total)
+		if eb.Buffered() != len(data) {
+			t.Fatalf("Buffered() after Peek = %d; want %d", eb.Buffered(), len(data))
 		}
 	})
 
 	t.Run("zero_returns_all", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
 		slices, err := eb.Peek(0)
 		if err != nil {
 			t.Errorf("Peek(0) error = %v", err)
 		}
 
-		var total int
-		for _, s := range slices {
-			total += len(s)
-		}
-		if total != len(data) {
-			t.Errorf("Peek(0) got %d bytes; want %d", total, len(data))
+		if got := bytes.Join(slices, nil); !bytes.Equal(got, data) {
+			t.Fatalf("Peek(0) = %q; want %q", got, data)
 		}
 	})
 
 	t.Run("negative_returns_all", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
 		slices, err := eb.Peek(-1)
 		if err != nil {
 			t.Errorf("Peek(-1) error = %v", err)
 		}
 
-		var total int
-		for _, s := range slices {
-			total += len(s)
-		}
-		if total != len(data) {
-			t.Errorf("Peek(-1) got %d bytes; want %d", total, len(data))
+		if got := bytes.Join(slices, nil); !bytes.Equal(got, data) {
+			t.Fatalf("Peek(-1) = %q; want %q", got, data)
 		}
 	})
 
 	t.Run("error_short_buffer", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("hello"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("hello"))
 
 		_, err := eb.Peek(100) // Request more than available
 		if !errors.Is(err, io.ErrShortBuffer) {
@@ -231,7 +216,7 @@ func TestElastic_Peek(t *testing.T) {
 	})
 
 	t.Run("empty_buffer_peek_exceeds", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		_, err := eb.Peek(10)
 		if err == nil {
 			t.Error("Peek(10) on empty buffer expected error")
@@ -239,27 +224,28 @@ func TestElastic_Peek(t *testing.T) {
 	})
 
 	t.Run("span_ring_and_list", func(t *testing.T) {
-		eb, _ := NewElastic(5)
+		eb := mustNewElastic(t, 5)
 		// Force data to both ring and list
-		_, _ = eb.Write([]byte("ring"))
-		_, _ = eb.Write([]byte("12345")) // Fill ring
-		_, _ = eb.Write([]byte("list"))  // Overflow to list
+		mustElasticWrite(t, eb, []byte("ring"))
+		mustElasticWrite(t, eb, []byte("12345")) // Fill ring
+		mustElasticWrite(t, eb, []byte("list"))  // Overflow to list
 
 		slices, err := eb.Peek(0) // Get all
 		if err != nil {
 			t.Errorf("Peek() error = %v", err)
 		}
-		if slices == nil {
-			t.Error("Peek() expected non-nil slices")
+		want := []byte("ring12345list")
+		if got := bytes.Join(slices, nil); !bytes.Equal(got, want) {
+			t.Fatalf("Peek() = %q; want %q", got, want)
 		}
 	})
 
 	t.Run("does_not_advance_pointer", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
-		_, _ = eb.Peek(5)
+		mustElasticPeek(t, eb, 5)
 		// Buffered should still be same
 		if eb.Buffered() != len(data) {
 			t.Errorf("Peek() advanced buffer; Buffered() = %d; want %d", eb.Buffered(), len(data))
@@ -273,72 +259,77 @@ func TestElastic_Peek(t *testing.T) {
 
 func TestElastic_Discard(t *testing.T) {
 	t.Run("happy_path", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello world")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
-		n, _ := eb.Discard(5)
+		n := mustElasticDiscard(t, eb, 5)
 		if n != 5 {
 			t.Errorf("Discard(5) = %d; want 5", n)
 		}
 		if eb.Buffered() != len(data)-5 {
 			t.Errorf("Buffered() after Discard = %d; want %d", eb.Buffered(), len(data)-5)
 		}
+		requireElasticContents(t, eb, data[5:])
 	})
 
 	t.Run("zero_discards_nothing", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("hello"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("hello"))
 
-		n, _ := eb.Discard(0)
+		n := mustElasticDiscard(t, eb, 0)
 		if n != 0 {
 			t.Errorf("Discard(0) = %d; want 0", n)
 		}
+		requireElasticContents(t, eb, []byte("hello"))
 	})
 
 	t.Run("negative_discards_nothing", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("hello"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("hello"))
 
-		n, _ := eb.Discard(-1)
+		n := mustElasticDiscard(t, eb, -1)
 		if n != 0 {
 			t.Errorf("Discard(-1) = %d; want 0", n)
 		}
+		requireElasticContents(t, eb, []byte("hello"))
 	})
 
 	t.Run("discard_exceeds_available", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
-		n, _ := eb.Discard(100)
+		n := mustElasticDiscard(t, eb, 100)
 		if n != len(data) {
 			t.Errorf("Discard(100) = %d; want %d (available)", n, len(data))
 		}
+		requireElasticContents(t, eb, nil)
 	})
 
 	t.Run("empty_buffer", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		n, _ := eb.Discard(10)
+		eb := mustNewElastic(t, 100)
+		n := mustElasticDiscard(t, eb, 10)
 		if n != 0 {
 			t.Errorf("Discard(10) on empty = %d; want 0", n)
 		}
 	})
 
 	t.Run("span_ring_and_list", func(t *testing.T) {
-		eb, _ := NewElastic(5)
+		eb := mustNewElastic(t, 5)
 		// Force data to both ring and list
-		_, _ = eb.Write([]byte("ring1")) // 5 bytes to ring
-		_, _ = eb.Write([]byte("list1")) // Goes to list
+		mustElasticWrite(t, eb, []byte("ring1")) // 5 bytes to ring
+		mustElasticWrite(t, eb, []byte("list1")) // Goes to list
 
 		totalBefore := eb.Buffered()
-		discarded, _ := eb.Discard(7) // Discard across ring+list
+		discarded := mustElasticDiscard(t, eb, 7) // Discard across ring+list
 		if discarded != 7 {
 			t.Errorf("Discard(7) = %d; want 7", discarded)
 		}
 		if eb.Buffered() != totalBefore-7 {
 			t.Errorf("Buffered() after Discard = %d; want %d", eb.Buffered(), totalBefore-7)
 		}
+		requireElasticContents(t, eb, []byte("st1"))
 	})
 }
 
@@ -348,7 +339,7 @@ func TestElastic_Discard(t *testing.T) {
 
 func TestElastic_Write(t *testing.T) {
 	t.Run("nil_input", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		n, err := eb.Write(nil)
 		if n != 0 || err != nil {
 			t.Errorf("Write(nil) = %d, %v; want 0, nil", n, err)
@@ -356,7 +347,7 @@ func TestElastic_Write(t *testing.T) {
 	})
 
 	t.Run("empty_slice", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		n, err := eb.Write([]byte{})
 		if n != 0 || err != nil {
 			t.Errorf("Write(empty) = %d, %v; want 0, nil", n, err)
@@ -364,11 +355,11 @@ func TestElastic_Write(t *testing.T) {
 	})
 
 	t.Run("happy_path", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello world")
 		n, err := eb.Write(data)
 		if err != nil {
-			t.Errorf("Write() error = %v", err)
+			t.Fatalf("Write() error = %v", err)
 		}
 		if n != len(data) {
 			t.Errorf("Write() = %d; want %d", n, len(data))
@@ -376,56 +367,61 @@ func TestElastic_Write(t *testing.T) {
 		if eb.Buffered() != len(data) {
 			t.Errorf("Buffered() = %d; want %d", eb.Buffered(), len(data))
 		}
+		requireElasticContents(t, eb, data)
 	})
 
 	t.Run("fill_ring_exactly", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		data := make([]byte, 10)
-		n, _ := eb.Write(data)
+		n := mustElasticWrite(t, eb, data)
 		if n != 10 {
 			t.Errorf("Write(10 bytes) = %d; want 10", n)
 		}
 	})
 
 	t.Run("overflow_to_list", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Fill ring
-		_, _ = eb.Write(make([]byte, 10))
+		mustElasticWrite(t, eb, make([]byte, 10))
 		// Overflow to list
 		overflow := []byte("overflow")
-		n, _ := eb.Write(overflow)
+		n := mustElasticWrite(t, eb, overflow)
 		if n != len(overflow) {
 			t.Errorf("Write(overflow) = %d; want %d", n, len(overflow))
 		}
 		if eb.Buffered() != 10+len(overflow) {
 			t.Errorf("Buffered() = %d; want %d", eb.Buffered(), 10+len(overflow))
 		}
+		requireElasticContents(t, eb, append(make([]byte, 10), overflow...))
 	})
 
 	t.Run("split_ring_and_list", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Partial fill ring
-		_, _ = eb.Write(make([]byte, 6))
+		mustElasticWrite(t, eb, make([]byte, 6))
 		// Write that spans ring and list
 		span := make([]byte, 10)
-		n, _ := eb.Write(span)
+		n := mustElasticWrite(t, eb, span)
 		if n != 10 {
 			t.Errorf("Write(spanning) = %d; want 10", n)
 		}
+		requireElasticContents(t, eb, make([]byte, 16))
 	})
 
 	t.Run("overflow_mode_all_to_list", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Fill ring
-		_, _ = eb.Write(make([]byte, 10))
+		mustElasticWrite(t, eb, make([]byte, 10))
 		// Add to list to enter overflow mode
-		_, _ = eb.Write([]byte("list"))
+		mustElasticWrite(t, eb, []byte("list"))
 		// Now any write should go to list
 		more := []byte("more")
-		n, _ := eb.Write(more)
+		n := mustElasticWrite(t, eb, more)
 		if n != len(more) {
 			t.Errorf("Write(in overflow mode) = %d; want %d", n, len(more))
 		}
+		want := append(append(make([]byte, 10), []byte("list")...), more...)
+		requireElasticContents(t, eb, want)
 	})
 }
 
@@ -435,7 +431,7 @@ func TestElastic_Write(t *testing.T) {
 
 func TestElastic_Writev(t *testing.T) {
 	t.Run("nil_input", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		n, err := eb.Writev(nil)
 		if n != 0 || err != nil {
 			t.Errorf("Writev(nil) = %d, %v; want 0, nil", n, err)
@@ -443,7 +439,7 @@ func TestElastic_Writev(t *testing.T) {
 	})
 
 	t.Run("empty_slices", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		n, err := eb.Writev([][]byte{})
 		if n != 0 || err != nil {
 			t.Errorf("Writev(empty) = %d, %v; want 0, nil", n, err)
@@ -451,64 +447,70 @@ func TestElastic_Writev(t *testing.T) {
 	})
 
 	t.Run("happy_path", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		slices := [][]byte{[]byte("hello"), []byte(" "), []byte("world")}
 		n, err := eb.Writev(slices)
 		if err != nil {
-			t.Errorf("Writev() error = %v", err)
+			t.Fatalf("Writev() error = %v", err)
 		}
 		expected := 5 + 1 + 5
 		if n != expected {
 			t.Errorf("Writev() = %d; want %d", n, expected)
 		}
+		requireElasticContents(t, eb, []byte("hello world"))
 	})
 
 	t.Run("single_slice", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		slices := [][]byte{[]byte("hello")}
-		n, _ := eb.Writev(slices)
+		n := mustElasticWritev(t, eb, slices)
 		if n != 5 {
 			t.Errorf("Writev(single) = %d; want 5", n)
 		}
 	})
 
 	t.Run("split_ring_and_list", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Partial fill
-		_, _ = eb.Write(make([]byte, 5))
+		mustElasticWrite(t, eb, make([]byte, 5))
 		// Writev that spans
 		slices := [][]byte{make([]byte, 6), make([]byte, 4)}
-		n, _ := eb.Writev(slices)
+		n := mustElasticWritev(t, eb, slices)
 		if n != 10 {
 			t.Errorf("Writev(spanning) = %d; want 10", n)
 		}
+		requireElasticContents(t, eb, make([]byte, 15))
 	})
 
 	t.Run("overflow_mode", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Enter overflow mode
-		_, _ = eb.Write(make([]byte, 10))
-		_, _ = eb.Write([]byte("list"))
+		mustElasticWrite(t, eb, make([]byte, 10))
+		mustElasticWrite(t, eb, []byte("list"))
 
 		slices := [][]byte{[]byte("a"), []byte("b")}
-		n, _ := eb.Writev(slices)
+		n := mustElasticWritev(t, eb, slices)
 		if n != 2 {
 			t.Errorf("Writev(overflow mode) = %d; want 2", n)
 		}
+		want := append(append(make([]byte, 10), []byte("list")...), []byte("ab")...)
+		requireElasticContents(t, eb, want)
 	})
 
 	t.Run("mixed_sizes", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		slices := [][]byte{
 			[]byte("a"),
 			make([]byte, 50),
 			[]byte("bc"),
 		}
-		n, _ := eb.Writev(slices)
+		n := mustElasticWritev(t, eb, slices)
 		expected := 1 + 50 + 2
 		if n != expected {
 			t.Errorf("Writev(mixed) = %d; want %d", n, expected)
 		}
+		want := append(append([]byte("a"), make([]byte, 50)...), []byte("bc")...)
+		requireElasticContents(t, eb, want)
 	})
 }
 
@@ -518,7 +520,7 @@ func TestElastic_Writev(t *testing.T) {
 
 func TestElastic_ReadFrom(t *testing.T) {
 	t.Run("happy_path", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("hello world")
 		reader := bytes.NewReader(data)
 
@@ -529,10 +531,11 @@ func TestElastic_ReadFrom(t *testing.T) {
 		if n != int64(len(data)) {
 			t.Errorf("ReadFrom() = %d; want %d", n, len(data))
 		}
+		requireElasticContents(t, eb, data)
 	})
 
 	t.Run("empty_reader", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		reader := bytes.NewReader(nil)
 
 		n, err := eb.ReadFrom(reader)
@@ -545,10 +548,10 @@ func TestElastic_ReadFrom(t *testing.T) {
 	})
 
 	t.Run("overflow_mode_to_list", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Enter overflow mode
-		_, _ = eb.Write(make([]byte, 10))
-		_, _ = eb.Write([]byte("list"))
+		mustElasticWrite(t, eb, make([]byte, 10))
+		mustElasticWrite(t, eb, []byte("list"))
 
 		reader := bytes.NewReader([]byte("from reader"))
 		n, err := eb.ReadFrom(reader)
@@ -558,10 +561,12 @@ func TestElastic_ReadFrom(t *testing.T) {
 		if n != 11 {
 			t.Errorf("ReadFrom(overflow) = %d; want 11", n)
 		}
+		want := append(append(make([]byte, 10), []byte("list")...), []byte("from reader")...)
+		requireElasticContents(t, eb, want)
 	})
 
 	t.Run("error_reader", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		reader := errorReader{}
 
 		_, err := eb.ReadFrom(reader)
@@ -571,7 +576,7 @@ func TestElastic_ReadFrom(t *testing.T) {
 	})
 
 	t.Run("large_data", func(t *testing.T) {
-		eb, _ := NewElastic(1024)
+		eb := mustNewElastic(t, 1024)
 		data := make([]byte, 10000)
 		for i := range data {
 			data[i] = byte(i % 256)
@@ -585,6 +590,7 @@ func TestElastic_ReadFrom(t *testing.T) {
 		if n != int64(len(data)) {
 			t.Errorf("ReadFrom(large) = %d; want %d", n, len(data))
 		}
+		requireElasticContents(t, eb, data)
 	})
 }
 
@@ -594,11 +600,11 @@ func TestElastic_ReadFrom(t *testing.T) {
 
 func TestElastic_WriteTo(t *testing.T) {
 	t.Run("happy_path_ring_and_list", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Write to ring and list
-		_, _ = eb.Write([]byte("ring1"))
-		_, _ = eb.Write([]byte("12345")) // Fill ring
-		_, _ = eb.Write([]byte("list1")) // To list
+		mustElasticWrite(t, eb, []byte("ring1"))
+		mustElasticWrite(t, eb, []byte("12345")) // Fill ring
+		mustElasticWrite(t, eb, []byte("list1")) // To list
 
 		var buf bytes.Buffer
 		n, err := eb.WriteTo(&buf)
@@ -608,12 +614,15 @@ func TestElastic_WriteTo(t *testing.T) {
 		if n != 15 {
 			t.Errorf("WriteTo() = %d; want 15", n)
 		}
+		if got, want := buf.Bytes(), []byte("ring112345list1"); !bytes.Equal(got, want) {
+			t.Fatalf("WriteTo() = %q; want %q", got, want)
+		}
 	})
 
 	t.Run("ring_only", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		data := []byte("ring only")
-		_, _ = eb.Write(data)
+		mustElasticWrite(t, eb, data)
 
 		var buf bytes.Buffer
 		n, err := eb.WriteTo(&buf)
@@ -629,19 +638,17 @@ func TestElastic_WriteTo(t *testing.T) {
 	})
 
 	t.Run("empty_buffer", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		var buf bytes.Buffer
 		n, err := eb.WriteTo(&buf)
-		// Empty buffer may return ErrRingEmpty from ring
-		if n != 0 {
-			t.Errorf("WriteTo(empty) = %d; want 0", n)
+		if n != 0 || err != nil || buf.Len() != 0 {
+			t.Fatalf("WriteTo(empty) = (%d, %v, %q); want (0, nil, empty)", n, err, buf.Bytes())
 		}
-		_ = err // Error is acceptable for empty buffer
 	})
 
 	t.Run("ring_error", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("data"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("data"))
 
 		writer := errorWriter{}
 
@@ -652,29 +659,37 @@ func TestElastic_WriteTo(t *testing.T) {
 	})
 
 	t.Run("list_only", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Fill ring
-		_, _ = eb.Write(make([]byte, 10))
+		mustElasticWrite(t, eb, make([]byte, 10))
 		// Add to list
-		_, _ = eb.Write([]byte("list"))
+		mustElasticWrite(t, eb, []byte("list"))
 		// Drain ring
 		ringBuf := make([]byte, 10)
-		_, _ = eb.Read(ringBuf)
+		mustElasticRead(t, eb, ringBuf)
 
 		// Now only list has data
 		var buf bytes.Buffer
-		n, _ := eb.WriteTo(&buf)
+		n := mustElasticWriteTo(t, eb, &buf)
 		if n != 4 {
 			t.Errorf("WriteTo(list only) = %d; want 4", n)
+		}
+		if got, want := buf.String(), "list"; got != want {
+			t.Fatalf("WriteTo(list only) = %q, want %q", got, want)
 		}
 	})
 
 	t.Run("drains_buffer", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("data"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("data"))
 
 		var buf bytes.Buffer
-		_, _ = eb.WriteTo(&buf)
+		if n := mustElasticWriteTo(t, eb, &buf); n != int64(buf.Len()) {
+			t.Fatalf("WriteTo() bytes = %d, output length = %d", n, buf.Len())
+		}
+		if got, want := buf.String(), "data"; got != want {
+			t.Fatalf("WriteTo() = %q, want %q", got, want)
+		}
 
 		// Buffer should be empty after WriteTo
 		if !eb.IsEmpty() {
@@ -689,27 +704,27 @@ func TestElastic_WriteTo(t *testing.T) {
 
 func TestElastic_Buffered(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		if eb.Buffered() != 0 {
 			t.Errorf("Buffered() = %d; want 0", eb.Buffered())
 		}
 	})
 
 	t.Run("ring_only", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("hello"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("hello"))
 		if eb.Buffered() != 5 {
 			t.Errorf("Buffered() = %d; want 5", eb.Buffered())
 		}
 	})
 
 	t.Run("list_only", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Fill ring and read it
-		_, _ = eb.Write(make([]byte, 10))
-		_, _ = eb.Write([]byte("list"))
+		mustElasticWrite(t, eb, make([]byte, 10))
+		mustElasticWrite(t, eb, []byte("list"))
 		ringBuf := make([]byte, 10)
-		_, _ = eb.Read(ringBuf)
+		mustElasticRead(t, eb, ringBuf)
 
 		if eb.Buffered() != 4 {
 			t.Errorf("Buffered() = %d; want 4", eb.Buffered())
@@ -717,10 +732,10 @@ func TestElastic_Buffered(t *testing.T) {
 	})
 
 	t.Run("both_ring_and_list", func(t *testing.T) {
-		eb, _ := NewElastic(10)
-		_, _ = eb.Write([]byte("ring12345")) // 9 bytes to ring
-		_, _ = eb.Write([]byte("12"))        // 1 to ring, 1 to list
-		_, _ = eb.Write([]byte("list"))      // 4 to list
+		eb := mustNewElastic(t, 10)
+		mustElasticWrite(t, eb, []byte("ring12345")) // 9 bytes to ring
+		mustElasticWrite(t, eb, []byte("12"))        // 1 to ring, 1 to list
+		mustElasticWrite(t, eb, []byte("list"))      // 4 to list
 
 		// Ring: 10, List: 5
 		if eb.Buffered() != 15 {
@@ -735,28 +750,28 @@ func TestElastic_Buffered(t *testing.T) {
 
 func TestElastic_IsEmpty(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		if !eb.IsEmpty() {
 			t.Error("IsEmpty() = false; want true")
 		}
 	})
 
 	t.Run("ring_has_data", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("a"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("a"))
 		if eb.IsEmpty() {
 			t.Error("IsEmpty() = true; want false")
 		}
 	})
 
 	t.Run("list_has_data", func(t *testing.T) {
-		eb, _ := NewElastic(10)
+		eb := mustNewElastic(t, 10)
 		// Fill ring and overflow to list
-		_, _ = eb.Write(make([]byte, 10))
-		_, _ = eb.Write([]byte("list"))
+		mustElasticWrite(t, eb, make([]byte, 10))
+		mustElasticWrite(t, eb, []byte("list"))
 		// Drain ring
 		ringBuf := make([]byte, 10)
-		_, _ = eb.Read(ringBuf)
+		mustElasticRead(t, eb, ringBuf)
 
 		if eb.IsEmpty() {
 			t.Error("IsEmpty() = true; want false (list has data)")
@@ -764,9 +779,9 @@ func TestElastic_IsEmpty(t *testing.T) {
 	})
 
 	t.Run("both_have_data", func(t *testing.T) {
-		eb, _ := NewElastic(10)
-		_, _ = eb.Write(make([]byte, 10))
-		_, _ = eb.Write([]byte("list"))
+		eb := mustNewElastic(t, 10)
+		mustElasticWrite(t, eb, make([]byte, 10))
+		mustElasticWrite(t, eb, []byte("list"))
 		if eb.IsEmpty() {
 			t.Error("IsEmpty() = true; want false")
 		}
@@ -779,18 +794,22 @@ func TestElastic_IsEmpty(t *testing.T) {
 
 func TestElastic_Reset(t *testing.T) {
 	t.Run("clears_and_updates_limit", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("data"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("data"))
 
 		eb.Reset(200)
 		if !eb.IsEmpty() {
 			t.Error("IsEmpty() after Reset = false; want true")
 		}
+		mustElasticWrite(t, eb, make([]byte, 150))
+		if !eb.list.IsEmpty() {
+			t.Fatal("Reset(200) left the old 100-byte overflow threshold in effect")
+		}
 	})
 
 	t.Run("zero_keeps_limit", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("data"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("data"))
 
 		eb.Reset(0)
 		if !eb.IsEmpty() {
@@ -799,8 +818,8 @@ func TestElastic_Reset(t *testing.T) {
 	})
 
 	t.Run("negative_keeps_limit", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("data"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("data"))
 
 		eb.Reset(-1)
 		if !eb.IsEmpty() {
@@ -809,7 +828,7 @@ func TestElastic_Reset(t *testing.T) {
 	})
 
 	t.Run("empty_buffer_reset", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		eb.Reset(50) // Should not panic
 		if !eb.IsEmpty() {
 			t.Error("IsEmpty() after Reset(empty) = false; want true")
@@ -817,10 +836,10 @@ func TestElastic_Reset(t *testing.T) {
 	})
 
 	t.Run("after_partial_read", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("hello world"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("hello world"))
 		buf := make([]byte, 5)
-		_, _ = eb.Read(buf)
+		mustElasticRead(t, eb, buf)
 
 		eb.Reset(0)
 		if !eb.IsEmpty() {
@@ -838,19 +857,22 @@ func TestElastic_Reset(t *testing.T) {
 
 func TestElastic_Release(t *testing.T) {
 	t.Run("has_data", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("data"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("data"))
 		eb.Release() // Should not panic
+		if !eb.IsEmpty() || eb.Buffered() != 0 {
+			t.Fatal("Release() left data in the buffer")
+		}
 	})
 
 	t.Run("empty_buffer", func(t *testing.T) {
-		eb, _ := NewElastic(100)
+		eb := mustNewElastic(t, 100)
 		eb.Release() // Should not panic
 	})
 
 	t.Run("double_release", func(t *testing.T) {
-		eb, _ := NewElastic(100)
-		_, _ = eb.Write([]byte("data"))
+		eb := mustNewElastic(t, 100)
+		mustElasticWrite(t, eb, []byte("data"))
 		eb.Release()
 		eb.Release() // Should not panic
 	})
@@ -861,18 +883,18 @@ func TestElastic_Release(t *testing.T) {
 // =============================================================================
 
 func TestElastic_Workflow_WriteReadReset(t *testing.T) {
-	eb, _ := NewElastic(100)
+	eb := mustNewElastic(t, 100)
 
 	// Write
 	data := []byte("hello world")
-	n, _ := eb.Write(data)
+	n := mustElasticWrite(t, eb, data)
 	if n != len(data) {
 		t.Fatalf("Write() = %d; want %d", n, len(data))
 	}
 
 	// Read partial
 	buf := make([]byte, 5)
-	n, _ = eb.Read(buf)
+	n = mustElasticRead(t, eb, buf)
 	if n != 5 {
 		t.Fatalf("Read() = %d; want 5", n)
 	}
@@ -888,24 +910,25 @@ func TestElastic_Workflow_WriteReadReset(t *testing.T) {
 
 	// Write again
 	newData := []byte("new data")
-	n, _ = eb.Write(newData)
+	n = mustElasticWrite(t, eb, newData)
 	if n != len(newData) {
 		t.Fatalf("Write() after Reset = %d; want %d", n, len(newData))
 	}
 	if eb.Buffered() != len(newData) {
 		t.Fatalf("Buffered() = %d; want %d", eb.Buffered(), len(newData))
 	}
+	requireElasticContents(t, eb, newData)
 }
 
 func TestElastic_Workflow_OverflowMode(t *testing.T) {
-	eb, _ := NewElastic(10)
+	eb := mustNewElastic(t, 10)
 
 	// Fill ring exactly
-	_, _ = eb.Write(make([]byte, 10))
+	mustElasticWrite(t, eb, make([]byte, 10))
 
 	// Write more to trigger overflow
 	overflowData := []byte("overflow data")
-	n, _ := eb.Write(overflowData)
+	n := mustElasticWrite(t, eb, overflowData)
 	if n != len(overflowData) {
 		t.Fatalf("Write(overflow) = %d; want %d", n, len(overflowData))
 	}
@@ -918,9 +941,13 @@ func TestElastic_Workflow_OverflowMode(t *testing.T) {
 
 	// Drain all via WriteTo
 	var buf bytes.Buffer
-	written, _ := eb.WriteTo(&buf)
+	written := mustElasticWriteTo(t, eb, &buf)
 	if written != int64(expected) {
 		t.Fatalf("WriteTo() = %d; want %d", written, expected)
+	}
+	want := append(make([]byte, 10), overflowData...)
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Fatalf("WriteTo() = %q; want %q", buf.Bytes(), want)
 	}
 
 	// Should be empty now

@@ -3,6 +3,7 @@ package health
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,7 +75,11 @@ func TestRegistryBoundsConcurrency(t *testing.T) {
 	registry := newTestRegistry(t, Options{MaxConcurrent: 2})
 	var active atomic.Int32
 	var maximum atomic.Int32
+	started := make(chan struct{}, 8)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseChecks := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseChecks)
 
 	for index := 0; index < 8; index++ {
 		name := "check-" + string(rune('a'+index))
@@ -86,6 +91,7 @@ func TestRegistryBoundsConcurrency(t *testing.T) {
 					break
 				}
 			}
+			started <- struct{}{}
 			<-release
 			active.Add(-1)
 			return nil
@@ -98,19 +104,19 @@ func TestRegistryBoundsConcurrency(t *testing.T) {
 
 	result := make(chan Report, 1)
 	go func() { result <- registry.CheckReadiness(context.Background()) }()
-	deadline := time.After(time.Second)
-	for maximum.Load() < 2 {
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for range 2 {
 		select {
-		case <-deadline:
+		case <-started:
+		case <-deadline.C:
 			t.Fatal("checks did not start")
-		default:
-			time.Sleep(time.Millisecond)
 		}
 	}
-	if got := maximum.Load(); got > 2 {
-		t.Fatalf("concurrent checks = %d, want at most 2", got)
+	if got := maximum.Load(); got != 2 {
+		t.Fatalf("concurrent checks = %d, want exactly 2", got)
 	}
-	close(release)
+	releaseChecks()
 	if report := <-result; !report.Healthy {
 		t.Fatalf("healthy checks reported unhealthy: %+v", report)
 	}

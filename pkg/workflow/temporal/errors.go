@@ -3,6 +3,7 @@ package temporal
 import "errors"
 
 var (
+	ErrInvalidContext             = errors.New("invalid context")
 	ErrInvalidConfig              = errors.New("invalid Temporal configuration")
 	ErrInvalidTLSConfig           = errors.New("invalid TLS configuration")
 	ErrDialFailed                 = errors.New("Temporal connection failed")

@@ -30,7 +30,7 @@ func DurationMS(duration time.Duration) zap.Field {
 }
 
 func contextualFields(ctx context.Context, fields []zap.Field, includeTraceIdentity bool) []zap.Field {
-	return append(contextLogFields(nonNilContext(ctx), includeTraceIdentity), fields...)
+	return append(contextLogFields(ctx, includeTraceIdentity), fields...)
 }
 
 func (log *Logger) Debug(ctx context.Context, message string, fields ...zap.Field) {
@@ -60,7 +60,6 @@ func (log *Logger) write(ctx context.Context, level zapcore.Level, message strin
 	if entry == nil {
 		return
 	}
-	ctx = nonNilContext(ctx)
 	contextFields := contextualFields(ctx, fields, log.output == OutputStdout)
 	contextFields = append(contextFields, callerFields(log.callerSkip)...)
 	if log.output == OutputOTLP {
@@ -81,15 +80,22 @@ func (log *Logger) Core() zapcore.Core {
 // Enabled reports whether the current core accepts the given level.
 func (log *Logger) Enabled(level zapcore.Level) bool { return log.base.Core().Enabled(level) }
 
-func (log *Logger) Sync() error {
+// Shutdown flushes buffered log records and releases any exporter owned by the logger.
+// ctx must be non-nil.
+func (log *Logger) Shutdown(ctx context.Context) error {
 	if log == nil || log.base == nil {
 		return ErrInvalidLogger
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultOTLPShutdownTimeout)
+		defer cancel()
 	}
 	err := log.base.Sync()
 	if err != nil && isStdoutSyncErr(err) {
 		err = nil
 	}
-	return errors.Join(err, log.lifecycle.close())
+	return errors.Join(err, log.lifecycle.shutdownWith(ctx))
 }
 
 func isStdoutSyncErr(err error) bool {

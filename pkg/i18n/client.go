@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/huynhanx03/go-common/pkg/common/cache"
@@ -27,8 +25,6 @@ type Client struct {
 	cache         *cache.Cache
 	ttl           time.Duration
 	sourceTimeout time.Duration
-	closed        atomic.Bool
-	closeOnce     sync.Once
 }
 
 func New(ctx context.Context, config settings.I18n, dependencies ClientConfig) (*Client, error) {
@@ -70,9 +66,6 @@ func (c *Client) Translate(ctx context.Context, key string, options Options) (Re
 	if c == nil || isNil(c.repository) || c.cache == nil {
 		return Result{}, ErrInvalidConfig
 	}
-	if c.closed.Load() {
-		return Result{}, ErrClosed
-	}
 	if err := contextOK(ctx); err != nil {
 		return Result{}, err
 	}
@@ -101,12 +94,4 @@ func (c *Client) Translate(ctx context.Context, key string, options Options) (Re
 		return Result{}, err
 	}
 	return render(message, options.Locale, key, options)
-}
-
-// Close stops new calls. Repository and cache lifetimes remain service-owned.
-func (c *Client) Close() error {
-	if c != nil {
-		c.closeOnce.Do(func() { c.closed.Store(true) })
-	}
-	return nil
 }

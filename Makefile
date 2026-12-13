@@ -25,7 +25,7 @@ test-integration:
 	go test -tags=integration -count=1 ./...
 
 fuzz-seeds:
-	go test ./pkg/cdc ./pkg/common/http/request ./pkg/common/websocket ./pkg/mq/forge -run '^Fuzz' -count=1
+	go test ./pkg/cdc ./pkg/common/http/request ./pkg/common/websocket -run '^Fuzz' -count=1
 
 coverage:
 	./scripts/verify-coverage.sh

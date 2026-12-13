@@ -11,15 +11,12 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-func (config LoggerConfig) withDefaults() LoggerConfig {
+func withDefaults(config settings.Logger) settings.Logger {
 	if config.Output == "" {
 		config.Output = OutputStdout
 	}
-	if config.Mode == "" {
-		config.Mode = settings.EnvDev
-	}
 	if config.Level == "" {
-		if config.Mode.IsDev() {
+		if effectiveEnvironment(config).IsDev() {
 			config.Level = defaultDevelopmentLevel
 		} else {
 			config.Level = defaultProductionLevel
@@ -43,7 +40,14 @@ func (config LoggerConfig) withDefaults() LoggerConfig {
 	return config
 }
 
-func validateConfig(config LoggerConfig) error {
+func effectiveEnvironment(config settings.Logger) settings.Env {
+	if config.Environment == "" {
+		return settings.EnvDev
+	}
+	return config.Environment
+}
+
+func validateConfig(config settings.Logger) error {
 	switch {
 	case config.Output != OutputStdout && config.Output != OutputOTLP:
 		return ErrInvalidConfig
@@ -68,7 +72,7 @@ func validateConfig(config LoggerConfig) error {
 		return invalidConfig("invalid service namespace")
 	case !validLoggerText(config.ProcessRole, maxLoggerMetadataBytes, true):
 		return invalidConfig("invalid process role")
-	case !validLoggerText(string(config.Env), maxLoggerMetadataBytes, true):
+	case !validLoggerText(string(config.Environment), maxLoggerMetadataBytes, true):
 		return invalidConfig("invalid environment metadata")
 	case !validLoggerText(config.Version, maxLoggerVersionBytes, true):
 		return invalidConfig("invalid version metadata")

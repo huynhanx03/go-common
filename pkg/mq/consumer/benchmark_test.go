@@ -36,7 +36,7 @@ func BenchmarkRuntime(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			b.Cleanup(func() { _ = processor.Close(ctx) })
+			b.Cleanup(func() { _ = processor.Shutdown(ctx) })
 			messages := make([]consumer.Message, 64)
 			for i := range messages {
 				messages[i] = consumer.Message{Value: make([]byte, 256)}

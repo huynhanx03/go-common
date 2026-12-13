@@ -17,5 +17,18 @@ func TestASCIIClassification(t *testing.T) {
 		if got := IsAlnum(c); got != (digit || letter) {
 			t.Errorf("IsAlnum(%#02x) = %t, want %t", c, got, digit || letter)
 		}
+
+		nameByte := digit || letter || c == '.' || c == '_' || c == '-'
+		if got := IsASCIINameByte(c); got != nameByte {
+			t.Errorf("IsASCIINameByte(%#02x) = %t, want %t", c, got, nameByte)
+		}
+		lowerNameByte := nameByte && !(c >= 'A' && c <= 'Z')
+		if got := IsASCIILowerNameByte(c); got != lowerNameByte {
+			t.Errorf("IsASCIILowerNameByte(%#02x) = %t, want %t", c, got, lowerNameByte)
+		}
+		identifierByte := nameByte || c == ':'
+		if got := IsASCIIIdentifierByte(c); got != identifierByte {
+			t.Errorf("IsASCIIIdentifierByte(%#02x) = %t, want %t", c, got, identifierByte)
+		}
 	}
 }

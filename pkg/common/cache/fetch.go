@@ -105,13 +105,10 @@ func (f *fetcher[T]) run(ctx context.Context) (T, error) {
 	if value, ok := f.read(ctx); ok {
 		setCacheString(ctx, "cache.result", "hit")
 		if !f.withoutRefresh && value.shouldRefresh() {
-			refreshCtx, cancel := detachedContext(ctx)
-			if !refreshAsync(&f.cache.sf, f.key, func() (T, error) {
-				defer cancel()
+			started := f.cache.startRefresh(&f.cache.sf, f.key, ctx, func(refreshCtx context.Context) (any, error) {
 				return f.load(refreshCtx)
-			}) {
-				cancel()
-			} else {
+			})
+			if started {
 				setCacheBool(ctx, "cache.refresh.scheduled", true)
 			}
 		}
@@ -318,16 +315,32 @@ func detachedContext(ctx context.Context) (context.Context, context.CancelFunc) 
 }
 
 func refreshAsync[T any](sf *singleflight.Group, key string, load func() (T, error)) bool {
+	if !reserveRefreshSlot() {
+		return false
+	}
+	launchRefresh(sf, key, func() (any, error) { return load() }, nil)
+	return true
+}
+
+func reserveRefreshSlot() bool {
 	select {
 	case refreshSlots <- struct{}{}:
+		return true
 	default:
 		return false
 	}
+}
+
+func launchRefresh(sf *singleflight.Group, key string, load func() (any, error), done func()) {
 	go func() {
-		defer func() { <-refreshSlots }()
-		_, _, _ = sf.Do(key+refreshKeySuffix, func() (any, error) { return load() })
+		defer func() {
+			<-refreshSlots
+			if done != nil {
+				done()
+			}
+		}()
+		_, _, _ = sf.Do(key+refreshKeySuffix, load)
 	}()
-	return true
 }
 
 func jitterTTL(ttl time.Duration) time.Duration {

@@ -10,53 +10,35 @@ import (
 	"github.com/huynhanx03/go-common/pkg/security/authorization"
 )
 
-func TestRequestValidation(t *testing.T) {
-	t.Parallel()
-
+func TestRequestValidateAcceptsValidRequests(t *testing.T) {
 	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	valid := authorization.Request{
-		Principal: authentication.Principal{
-			Authenticated:      true,
-			Subject:            "user:1",
-			AuthenticatedUntil: now.Add(time.Minute),
-		},
-		Resource: "document",
-		Action:   "read",
-	}
+	base := validRequest(now)
+	scoped := base
+	scoped.Scope = authorization.Scope{Type: "tenant-2_team", ID: "acme"}
+	scoped.ResourceID = "contest:1"
+	anonymous := base
+	anonymous.Principal = authentication.Anonymous()
 
-	validRequests := []struct {
+	tests := []struct {
 		name    string
 		request authorization.Request
 	}{
-		{name: "legacy request without optional scope or resource ID", request: valid},
-		{
-			name: "scoped request with resource ID",
-			request: func() authorization.Request {
-				request := valid
-				request.Scope = authorization.Scope{Type: "tenant-2_team", ID: "acme"}
-				request.ResourceID = "contest:1"
-				return request
-			}(),
-		},
-		{
-			name: "anonymous request shape",
-			request: func() authorization.Request {
-				request := valid
-				request.Principal = authentication.Anonymous()
-				return request
-			}(),
-		},
+		{name: "legacy request without optional scope", request: base},
+		{name: "scoped request with resource ID", request: scoped},
+		{name: "anonymous request shape", request: anonymous},
 	}
-	for _, test := range validRequests {
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			if err := test.request.Validate(now); err != nil {
 				t.Fatalf("Validate() error = %v", err)
 			}
 		})
 	}
+}
 
-	invalidRequests := []struct {
+func TestRequestValidateRejectsInvalidRequests(t *testing.T) {
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
 		name   string
 		mutate func(*authorization.Request)
 	}{
@@ -139,29 +121,28 @@ func TestRequestValidation(t *testing.T) {
 			},
 		},
 	}
-	for _, test := range invalidRequests {
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			request := valid
+			request := validRequest(now)
 			test.mutate(&request)
 			if err := request.Validate(now); !errors.Is(err, authorization.ErrInvalidRequest) {
-				t.Fatalf("Validate() error = %v", err)
+				t.Fatalf("Validate() error = %v, want invalid request", err)
 			}
 		})
 	}
 }
 
-func TestScopeValidationAndKey(t *testing.T) {
-	t.Parallel()
-
-	valid := authorization.Scope{Type: "tenant-2_team", ID: "acme"}
-	if err := valid.Validate(); err != nil {
+func TestScopeValidateAcceptsValidScopeAndBuildsItsKey(t *testing.T) {
+	scope := authorization.Scope{Type: "tenant-2_team", ID: "acme"}
+	if err := scope.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if got, want := valid.Key(), "tenant-2_team:acme"; got != want {
+	if got, want := scope.Key(), "tenant-2_team:acme"; got != want {
 		t.Fatalf("Key() = %q, want %q", got, want)
 	}
+}
 
+func TestScopeValidateRejectsInvalidScopes(t *testing.T) {
 	tests := []struct {
 		name  string
 		scope authorization.Scope
@@ -178,22 +159,31 @@ func TestScopeValidationAndKey(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			if err := test.scope.Validate(); !errors.Is(err, authorization.ErrInvalidRequest) {
-				t.Fatalf("Validate() error = %v", err)
+				t.Fatalf("Validate() error = %v, want invalid request", err)
 			}
 		})
 	}
 }
 
 func TestDefaultSystemScopeIsUsable(t *testing.T) {
-	t.Parallel()
-
 	scope := authorization.DefaultSystemScope()
 	if err := scope.Validate(); err != nil {
 		t.Fatalf("DefaultSystemScope().Validate() error = %v", err)
 	}
 	if scope.Key() == "" {
 		t.Fatal("DefaultSystemScope().Key() is empty")
+	}
+}
+
+func validRequest(now time.Time) authorization.Request {
+	return authorization.Request{
+		Principal: authentication.Principal{
+			Authenticated:      true,
+			Subject:            "user:1",
+			AuthenticatedUntil: now.Add(time.Minute),
+		},
+		Resource: "document",
+		Action:   "read",
 	}
 }

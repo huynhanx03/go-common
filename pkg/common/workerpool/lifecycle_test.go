@@ -42,6 +42,14 @@ func TestPoolSubmitContextCancelsBoundedAdmission(t *testing.T) {
 
 	block := make(chan struct{})
 	started := make(chan struct{})
+	var unblockOnce sync.Once
+	unblock := func() { unblockOnce.Do(func() { close(block) }) }
+	var releaseOnce sync.Once
+	releasePool := func() { releaseOnce.Do(pool.Release) }
+	t.Cleanup(func() {
+		unblock()
+		releasePool()
+	})
 	if err := pool.Submit(func() {
 		close(started)
 		<-block
@@ -59,8 +67,8 @@ func TestPoolSubmitContextCancelsBoundedAdmission(t *testing.T) {
 	) {
 		t.Fatalf("SubmitContext error = %v", err)
 	}
-	close(block)
-	time.Sleep(10 * time.Millisecond)
+	unblock()
+	releasePool()
 	if ran.Load() {
 		t.Fatal("canceled task was admitted")
 	}
@@ -71,6 +79,7 @@ func TestGenericPoolContainsPanicAndDrainsIdempotently(t *testing.T) {
 
 	panicSeen := make(chan struct{}, 1)
 	var completed atomic.Int32
+	completedSignal := make(chan struct{}, 1)
 	pool, err := NewGenericPool(
 		2,
 		func(value int) {
@@ -78,6 +87,7 @@ func TestGenericPoolContainsPanicAndDrainsIdempotently(t *testing.T) {
 				panic("credential=secret")
 			}
 			completed.Add(1)
+			completedSignal <- struct{}{}
 		},
 		WithPanicHandler(func(any) {
 			panicSeen <- struct{}{}
@@ -97,12 +107,13 @@ func TestGenericPoolContainsPanicAndDrainsIdempotently(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("panic handler was not called")
 	}
-	waitDeadline := time.Now().Add(time.Second)
-	for completed.Load() != 1 && time.Now().Before(waitDeadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if completed.Load() != 1 {
+	select {
+	case <-completedSignal:
+	case <-time.After(time.Second):
 		t.Fatal("pool did not continue after panic")
+	}
+	if got := completed.Load(); got != 1 {
+		t.Fatalf("completed callbacks = %d, want 1", got)
 	}
 
 	var wait sync.WaitGroup

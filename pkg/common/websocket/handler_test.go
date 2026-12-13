@@ -92,6 +92,18 @@ func handlerUnitHub(
 	options := mailboxOptions()
 	options.MaxInFlightHandlersPerConnection = 4
 	options.MaxInFlightHandlers = 8
+	hub := registeredHandlerHub(t, options, register)
+	connection := newUnitConnection(t, hub, "handler-connection", "user:handler")
+	return hub, connection
+}
+
+func registeredHandlerHub(
+	t *testing.T,
+	options Options,
+	register func(*Hub) error,
+) *Hub {
+	t.Helper()
+
 	hub, err := NewHub(testLogger(), options)
 	if err != nil {
 		t.Fatalf("NewHub: %v", err)
@@ -101,8 +113,7 @@ func handlerUnitHub(
 	}
 	hub.status = hubRunning
 	hub.runCtx = context.Background()
-	connection := newUnitConnection(t, hub, "handler-connection", "user:handler")
-	return hub, connection
+	return hub
 }
 
 func TestHandlerDefaultIsSerialAndOrderedPerConnection(t *testing.T) {
@@ -330,55 +341,154 @@ func TestShutdownReportsNonCompliantHandler(t *testing.T) {
 	})
 }
 
-func TestHandlerGlobalAndConnectionSlotsAreBounded(t *testing.T) {
+func TestHandlerPerConnectionSlotBlocksAnotherHandler(t *testing.T) {
 	t.Parallel()
 
-	var active atomic.Int32
-	var maximum atomic.Int32
+	options := mailboxOptions()
+	options.MaxInFlightHandlersPerConnection = 1
+	options.MaxInFlightHandlers = 2
+	started := make(chan int, 2)
+	completed := make(chan struct{}, 2)
+	dispatched := make(chan error, 2)
 	release := make(chan struct{})
-	var once sync.Once
-	hub, connection := handlerUnitHub(t, func(hub *Hub) error {
-		return OnWithOptions(
-			hub,
-			"handler.test.v1",
-			HandlerOptions[handlerPayload]{
-				Parallelism: 4,
-				OrderingKey: func(message *handlerPayload) string { return message.Key },
-			},
-			func(context.Context, *Conn, *handlerPayload) error {
-				current := active.Add(1)
-				for {
-					observed := maximum.Load()
-					if current <= observed || maximum.CompareAndSwap(observed, current) {
-						break
-					}
-				}
-				once.Do(func() {
-					go func() {
-						time.Sleep(20 * time.Millisecond)
-						close(release)
-					}()
-				})
-				<-release
-				active.Add(-1)
-				return nil
-			},
-		)
+	releaseHandlers := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHandlers)
+	hub := registeredHandlerHub(t, options, func(hub *Hub) error {
+		return On(hub, "handler.test.v1", func(_ context.Context, _ *Conn, message *handlerPayload) error {
+			started <- message.Value
+			<-release
+			completed <- struct{}{}
+			return nil
+		})
 	})
-	for index := 0; index < 8; index++ {
-		envelope := handlerEnvelope(string(rune('a'+index)), index)
-		go func() {
-			_ = hub.dispatchApplication(connection, envelope)
-		}()
+	connection := newUnitConnection(t, hub, "only-connection", "user:one")
+	go func() {
+		dispatched <- hub.dispatchApplication(connection, handlerEnvelope("first", 0))
+	}()
+	select {
+	case value := <-started:
+		if value != 0 {
+			t.Fatalf("first handler value = %d, want 0", value)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first handler did not start")
 	}
-	waitForCondition(t, func() bool {
-		return maximum.Load() > 0
+	attemptedSecond := make(chan struct{})
+	go func() {
+		attemptedSecond <- struct{}{}
+		dispatched <- hub.dispatchApplication(connection, handlerEnvelope("second", 1))
+	}()
+	select {
+	case <-attemptedSecond:
+	case <-time.After(time.Second):
+		t.Fatal("second dispatch did not start")
+	}
+	select {
+	case value := <-started:
+		t.Fatalf("second handler value %d started before the first released its slot", value)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	releaseHandlers()
+	select {
+	case value := <-started:
+		if value != 1 {
+			t.Fatalf("second handler value = %d, want 1", value)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second handler did not start after the first released its slot")
+	}
+	for range 2 {
+		select {
+		case <-completed:
+		case <-time.After(time.Second):
+			t.Fatal("handler did not complete after release")
+		}
+		select {
+		case err := <-dispatched:
+			if err != nil {
+				t.Errorf("dispatch handler: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("dispatch call did not return after handler completion")
+		}
+	}
+}
+
+func TestHandlerGlobalSlotBlocksAnotherConnection(t *testing.T) {
+	t.Parallel()
+
+	options := mailboxOptions()
+	options.MaxInFlightHandlersPerConnection = 1
+	options.MaxInFlightHandlers = 1
+	started := make(chan string, 2)
+	completed := make(chan struct{}, 2)
+	dispatched := make(chan error, 2)
+	release := make(chan struct{})
+	releaseHandlers := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHandlers)
+	hub := registeredHandlerHub(t, options, func(hub *Hub) error {
+		return On(hub, "handler.test.v1", func(_ context.Context, connection *Conn, _ *handlerPayload) error {
+			started <- connection.ID()
+			<-release
+			completed <- struct{}{}
+			return nil
+		})
 	})
-	waitForCondition(t, func() bool {
-		return hub.Metrics().ActiveHandlers == 0
-	})
-	if maximum.Load() > int32(hub.options.MaxInFlightHandlersPerConnection) {
-		t.Fatalf("max active = %d", maximum.Load())
+	connections := [2]*Conn{
+		newUnitConnection(t, hub, "first", "user:first"),
+		newUnitConnection(t, hub, "second", "user:second"),
+	}
+	go func() {
+		dispatched <- hub.dispatchApplication(connections[0], handlerEnvelope("first", 0))
+	}()
+	select {
+	case connectionID := <-started:
+		if connectionID != "first" {
+			t.Fatalf("first handler connection = %q, want first", connectionID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first handler did not start")
+	}
+	attemptedSecond := make(chan struct{})
+	go func() {
+		attemptedSecond <- struct{}{}
+		dispatched <- hub.dispatchApplication(connections[1], handlerEnvelope("second", 1))
+	}()
+	select {
+	case <-attemptedSecond:
+	case <-time.After(time.Second):
+		t.Fatal("second dispatch did not start")
+	}
+	select {
+	case connectionID := <-started:
+		t.Fatalf("handler on %q started while the global slot was occupied", connectionID)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	releaseHandlers()
+	select {
+	case connectionID := <-started:
+		if connectionID != "second" {
+			t.Fatalf("second handler connection = %q, want second", connectionID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second handler did not start after the global slot was released")
+	}
+	for range 2 {
+		select {
+		case <-completed:
+		case <-time.After(time.Second):
+			t.Fatal("handler did not complete after release")
+		}
+		select {
+		case err := <-dispatched:
+			if err != nil {
+				t.Errorf("dispatch handler: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("dispatch call did not return after handler completion")
+		}
 	}
 }
 

@@ -28,14 +28,8 @@ func TestServerServesHealthAndStopsOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- server.Run(ctx) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for server.Address() == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if server.Address() == "" {
-		t.Fatal("server did not listen")
-	}
-	client, err := grpc.NewClient(server.Address(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	address := waitForServerAddress(t, server, done)
+	client, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,11 +103,8 @@ func TestShutdownForcesAnInFlightRPCAtDeadline(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- server.Run(ctx) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for server.Address() == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	client, err := grpc.NewClient(server.Address(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	address := waitForServerAddress(t, server, done)
+	client, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +140,27 @@ func TestShutdownForcesAnInFlightRPCAtDeadline(t *testing.T) {
 
 type slowService interface{}
 
+func waitForServerAddress(t *testing.T, server *grpcserver.Server, runResult <-chan error) string {
+	t.Helper()
+
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
+		if address := server.Address(); address != "" {
+			return address
+		}
+		select {
+		case err := <-runResult:
+			t.Fatalf("Run returned before binding its listener: %v", err)
+		case <-ticker.C:
+		case <-timeout.C:
+			t.Fatal("server did not bind its listener before timeout")
+		}
+	}
+}
+
 func TestRecoveredPanicUsesServiceLoggerAndCompletesRPCLog(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	server, err := grpcserver.New(grpcserver.Config{
@@ -166,11 +178,8 @@ func TestRecoveredPanicUsesServiceLoggerAndCompletesRPCLog(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- server.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-	deadline := time.Now().Add(5 * time.Second)
-	for server.Address() == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	client, err := grpc.NewClient(server.Address(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	address := waitForServerAddress(t, server, done)
+	client, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}

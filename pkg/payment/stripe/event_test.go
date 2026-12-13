@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/common/apperr"
 	"github.com/huynhanx03/go-common/pkg/payment"
 	stripesdk "github.com/stripe/stripe-go/v87"
@@ -42,7 +44,7 @@ func TestDecodeSubscriptionReadsPlanRefsFromPayload(t *testing.T) {
 		t.Fatalf("PlanProductRef = %q", sub.PlanProductRef)
 	}
 
-	if len(sub.Items) != 1 || sub.Items[0].UnitAmount != payment.NewMoney(1000, "usd") {
+	if len(sub.Items) != 1 || sub.Items[0].UnitAmount != money.New(1000, "usd") {
 		t.Fatalf("items = %+v", sub.Items)
 	}
 }
@@ -118,7 +120,7 @@ func TestDecodeDispute(t *testing.T) {
 		t.Fatalf("status/reason = %q / %q", dispute.Status, dispute.Reason)
 	}
 
-	if dispute.Amount != payment.NewMoney(4900, "usd") {
+	if dispute.Amount != money.New(4900, "usd") {
 		t.Fatalf("amount = %v", dispute.Amount)
 	}
 }
@@ -142,134 +144,81 @@ func TestVerifyAndDecodeRejectsMissingSignatureAndSecret(t *testing.T) {
 	}
 }
 
-func TestDecodeWebhookResourcesMapsToNeutralModels(t *testing.T) {
-	tests := []struct {
-		name    string
-		payload string
-		decode  func([]byte) (any, error)
-		check   func(*testing.T, any)
-	}{
-		{
-			name:    "payment intent",
-			payload: `{"id":"pi_1","object":"payment_intent","status":"succeeded","amount":1299,"currency":"usd","customer":"cus_1","payment_method":"pm_1"}`,
-			decode: func(payload []byte) (any, error) {
-				got, appErr := decoderProvider().DecodePaymentIntent(payload)
-				if appErr != nil {
-					return nil, appErr
-				}
-				return got, nil
-			},
-			check: func(t *testing.T, got any) {
-				intent := got.(*payment.PaymentIntent)
-				if intent.Ref != "pi_1" || intent.Status != payment.PaymentIntentStatusSucceeded || intent.Amount != payment.NewMoney(1299, "usd") {
-					t.Fatalf("payment intent = %+v", intent)
-				}
-				if intent.CustomerRef != "cus_1" || intent.PaymentMethodRef != "pm_1" {
-					t.Fatalf("payment references = %+v", intent)
-				}
-			},
-		},
-		{
-			name:    "setup intent",
-			payload: `{"id":"seti_1","object":"setup_intent","status":"succeeded","customer":"cus_1","payment_method":"pm_1"}`,
-			decode: func(payload []byte) (any, error) {
-				got, appErr := decoderProvider().DecodeSetupIntent(payload)
-				if appErr != nil {
-					return nil, appErr
-				}
-				return got, nil
-			},
-			check: func(t *testing.T, got any) {
-				intent := got.(*payment.SetupIntent)
-				if intent.Ref != "seti_1" || intent.CustomerRef != "cus_1" || intent.PaymentMethodRef != "pm_1" || !intent.Succeeded() {
-					t.Fatalf("setup intent = %+v", intent)
-				}
-			},
-		},
-		{
-			name:    "checkout session",
-			payload: `{"id":"cs_1","object":"checkout.session","status":"complete","payment_status":"paid","currency":"usd","amount_total":1500,"total_details":{"amount_tax":100},"customer":"cus_1","subscription":"sub_1","invoice":"in_1","payment_intent":"pi_1"}`,
-			decode: func(payload []byte) (any, error) {
-				got, appErr := decoderProvider().DecodeCheckout(payload)
-				if appErr != nil {
-					return nil, appErr
-				}
-				return got, nil
-			},
-			check: func(t *testing.T, got any) {
-				checkout := got.(*payment.Checkout)
-				if checkout.Ref != "cs_1" || !checkout.Confirmed() || checkout.CustomerRef != "cus_1" || checkout.SubscriptionRef != "sub_1" || checkout.InvoiceRef != "in_1" || checkout.PaymentIntentRef != "pi_1" {
-					t.Fatalf("checkout = %+v", checkout)
-				}
-				if checkout.AmountTotal != payment.NewMoney(1500, "usd") || checkout.AmountTax != payment.NewMoney(100, "usd") {
-					t.Fatalf("checkout amounts = total %v, tax %v", checkout.AmountTotal, checkout.AmountTax)
-				}
-			},
-		},
-		{
-			name:    "subscription schedule",
-			payload: `{"id":"sub_sched_1","object":"subscription_schedule","status":"active","subscription":"sub_1"}`,
-			decode: func(payload []byte) (any, error) {
-				got, appErr := decoderProvider().DecodeSchedule(payload)
-				if appErr != nil {
-					return nil, appErr
-				}
-				return got, nil
-			},
-			check: func(t *testing.T, got any) {
-				schedule := got.(*payment.Schedule)
-				if schedule.Ref != "sub_sched_1" || schedule.SubscriptionRef != "sub_1" || schedule.Status != payment.ScheduleStatusActive {
-					t.Fatalf("schedule = %+v", schedule)
-				}
-			},
-		},
-		{
-			name:    "product",
-			payload: `{"id":"prod_1","object":"product","name":"Premium","active":true,"description":"Paid tier","marketing_features":[{"name":"Priority support"},{"name":""},null]}`,
-			decode: func(payload []byte) (any, error) {
-				got, appErr := decoderProvider().DecodeProduct(payload)
-				if appErr != nil {
-					return nil, appErr
-				}
-				return got, nil
-			},
-			check: func(t *testing.T, got any) {
-				product := got.(*payment.Product)
-				if product.Ref != "prod_1" || product.Name != "Premium" || !product.Active || len(product.MarketingFeatures) != 1 || product.MarketingFeatures[0] != "Priority support" {
-					t.Fatalf("product = %+v", product)
-				}
-			},
-		},
-		{
-			name:    "recurring price",
-			payload: `{"id":"price_1","object":"price","active":true,"type":"recurring","unit_amount":1299,"currency":"usd","tax_behavior":"exclusive","product":"prod_1","recurring":{"interval":"month","interval_count":3,"trial_period_days":7}}`,
-			decode: func(payload []byte) (any, error) {
-				got, appErr := decoderProvider().DecodePrice(payload)
-				if appErr != nil {
-					return nil, appErr
-				}
-				return got, nil
-			},
-			check: func(t *testing.T, got any) {
-				price := got.(*payment.Price)
-				if price.Ref != "price_1" || price.ProductRef != "prod_1" || !price.Active || price.Type != payment.PriceTypeRecurring || price.UnitAmount != payment.NewMoney(1299, "usd") {
-					t.Fatalf("price = %+v", price)
-				}
-				if price.Recurring == nil || price.Recurring.Interval != payment.RecurringIntervalMonth || price.Recurring.IntervalCount != 3 || price.Recurring.TrialPeriodDays != 7 {
-					t.Fatalf("recurrence = %+v", price.Recurring)
-				}
-			},
-		},
+func TestDecodePaymentIntentMapsNeutralFields(t *testing.T) {
+	payload := []byte(`{"id":"pi_1","object":"payment_intent","status":"succeeded","amount":1299,"currency":"usd","customer":"cus_1","payment_method":"pm_1"}`)
+	got, appErr := decoderProvider().DecodePaymentIntent(payload)
+	if appErr != nil {
+		t.Fatalf("DecodePaymentIntent() error = %v", appErr)
 	}
+	if got.Ref != "pi_1" || got.Status != payment.PaymentIntentStatusSucceeded || got.Amount != money.New(1299, "usd") {
+		t.Fatalf("payment intent = %+v", got)
+	}
+	if got.CustomerRef != "cus_1" || got.PaymentMethodRef != "pm_1" {
+		t.Fatalf("payment intent references = %+v", got)
+	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.decode([]byte(tt.payload))
-			if err != nil {
-				t.Fatalf("decode returned error: %v", err)
-			}
-			tt.check(t, got)
-		})
+func TestDecodeSetupIntentMapsNeutralFields(t *testing.T) {
+	payload := []byte(`{"id":"seti_1","object":"setup_intent","status":"succeeded","customer":"cus_1","payment_method":"pm_1"}`)
+	got, appErr := decoderProvider().DecodeSetupIntent(payload)
+	if appErr != nil {
+		t.Fatalf("DecodeSetupIntent() error = %v", appErr)
+	}
+	if got.Ref != "seti_1" || got.CustomerRef != "cus_1" || got.PaymentMethodRef != "pm_1" || !got.Succeeded() {
+		t.Fatalf("setup intent = %+v", got)
+	}
+}
+
+func TestDecodeCheckoutMapsNeutralFields(t *testing.T) {
+	payload := []byte(`{"id":"cs_1","object":"checkout.session","status":"complete","payment_status":"paid","currency":"usd","amount_total":1500,"total_details":{"amount_tax":100},"customer":"cus_1","subscription":"sub_1","invoice":"in_1","payment_intent":"pi_1"}`)
+	got, appErr := decoderProvider().DecodeCheckout(payload)
+	if appErr != nil {
+		t.Fatalf("DecodeCheckout() error = %v", appErr)
+	}
+	if !got.Confirmed() || got.Ref != "cs_1" || got.CustomerRef != "cus_1" || got.SubscriptionRef != "sub_1" || got.InvoiceRef != "in_1" || got.PaymentIntentRef != "pi_1" {
+		t.Fatalf("checkout = %+v", got)
+	}
+	if got.AmountTotal != money.New(1500, "usd") || got.AmountTax != money.New(100, "usd") {
+		t.Fatalf("checkout amounts = total %v, tax %v", got.AmountTotal, got.AmountTax)
+	}
+}
+
+func TestDecodeScheduleMapsNeutralFields(t *testing.T) {
+	payload := []byte(`{"id":"sub_sched_1","object":"subscription_schedule","status":"active","subscription":"sub_1"}`)
+	got, appErr := decoderProvider().DecodeSchedule(payload)
+	if appErr != nil {
+		t.Fatalf("DecodeSchedule() error = %v", appErr)
+	}
+	if got.Ref != "sub_sched_1" || got.SubscriptionRef != "sub_1" || got.Status != payment.ScheduleStatusActive {
+		t.Fatalf("schedule = %+v", got)
+	}
+}
+
+func TestDecodeProductMapsNeutralFieldsAndFiltersBlankFeatures(t *testing.T) {
+	payload := []byte(`{"id":"prod_1","object":"product","name":"Premium","active":true,"description":"Paid tier","marketing_features":[{"name":"Priority support"},{"name":""},null]}`)
+	got, appErr := decoderProvider().DecodeProduct(payload)
+	if appErr != nil {
+		t.Fatalf("DecodeProduct() error = %v", appErr)
+	}
+	if got.Ref != "prod_1" || got.Name != "Premium" || !got.Active || got.Description != "Paid tier" {
+		t.Fatalf("product = %+v", got)
+	}
+	if len(got.MarketingFeatures) != 1 || got.MarketingFeatures[0] != "Priority support" {
+		t.Fatalf("marketing features = %#v", got.MarketingFeatures)
+	}
+}
+
+func TestDecodeRecurringPriceMapsNeutralFields(t *testing.T) {
+	payload := []byte(`{"id":"price_1","object":"price","active":true,"type":"recurring","unit_amount":1299,"currency":"usd","tax_behavior":"exclusive","product":"prod_1","recurring":{"interval":"month","interval_count":3,"trial_period_days":7}}`)
+	got, appErr := decoderProvider().DecodePrice(payload)
+	if appErr != nil {
+		t.Fatalf("DecodePrice() error = %v", appErr)
+	}
+	if got.Ref != "price_1" || got.ProductRef != "prod_1" || !got.Active || got.Type != payment.PriceTypeRecurring || got.UnitAmount != money.New(1299, "usd") {
+		t.Fatalf("price = %+v", got)
+	}
+	if got.Recurring == nil || got.Recurring.Interval != payment.RecurringIntervalMonth || got.Recurring.IntervalCount != 3 || got.Recurring.TrialPeriodDays != 7 {
+		t.Fatalf("recurrence = %+v", got.Recurring)
 	}
 }
 

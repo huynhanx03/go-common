@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 	"github.com/huynhanx03/go-common/pkg/settings"
 )
 
@@ -170,8 +171,8 @@ func validateKeyID(value string) error {
 	if value == "" || len(value) > maxKeyIDBytes {
 		return fmt.Errorf("%w: key ID is empty or too long", ErrInvalidKeySet)
 	}
-	for _, character := range value {
-		if !strings.ContainsRune(validKeyIDCharacters, character) {
+	for index := 0; index < len(value); index++ {
+		if !commonbytes.IsASCIIIdentifierByte(value[index]) {
 			return fmt.Errorf("%w: key ID contains invalid characters", ErrInvalidKeySet)
 		}
 	}

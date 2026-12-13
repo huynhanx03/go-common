@@ -4,8 +4,8 @@ Inbox middleware prevents a consumer from applying the same database changes
 twice when its broker redelivers a message. The consumer uses a producer's
 `message-id` header when present, otherwise it uses the broker record identity.
 Use the same producer-assigned ID when republishing a logical message; broker
-coordinates only deduplicate redelivery of the same stored record. The existing
-Forge outbox header is also recognized for compatibility.
+coordinates only deduplicate redelivery of the same stored record. JetStream
+maps its stable message ID to the shared `message-id` header.
 
 Kafka producers can attach that identity with `PublishWithID`; JSON messages can
 use `kafka.PublishJSONWithID`.

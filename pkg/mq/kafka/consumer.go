@@ -108,7 +108,7 @@ func (c *consumerGroup) startHandler(
 		return err
 	}
 	if err := c.start(ctx, topics, processor, errHandler, deadLetterHandler, true); err != nil {
-		_ = processor.Close(context.Background())
+		_ = processor.Shutdown(context.Background())
 		return err
 	}
 	return nil
@@ -145,7 +145,7 @@ func (c *consumerGroup) start(
 		defer c.wg.Done()
 		defer c.cancel()
 		if owned {
-			defer runtime.Close(context.Background())
+			defer runtime.Shutdown(context.Background())
 		}
 		attempts := 0
 		for {

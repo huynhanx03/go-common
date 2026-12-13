@@ -36,3 +36,23 @@ func TestJitterDuration(t *testing.T) {
 		})
 	}
 }
+
+func TestJitterDurationRangeInterpolatesBetweenAsymmetricBounds(t *testing.T) {
+	tests := []struct {
+		name   string
+		sample float64
+		want   time.Duration
+	}{
+		{name: "lower bound", sample: 0, want: 9 * time.Second},
+		{name: "midpoint", sample: 0.5, want: 11 * time.Second},
+		{name: "upper bound", sample: 1, want: 13 * time.Second},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := JitterDurationRange(10*time.Second, 0.1, 0.3, test.sample); got != test.want {
+				t.Fatalf("JitterDurationRange() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

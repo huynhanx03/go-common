@@ -30,28 +30,19 @@ type Header struct {
 	Value []byte
 }
 
-// IDFromHeaders returns a valid producer-assigned message ID. The canonical
-// header takes precedence over the existing Forge outbox header.
+// IDFromHeaders returns a valid producer-assigned message ID.
 func IDFromHeaders(headers []Header) string {
-	var outboxID string
 	for _, header := range headers {
-		if header.Key != MessageIDHeader && header.Key != OutboxMessageIDHeader {
+		if header.Key != MessageIDHeader {
 			continue
 		}
 		id := string(header.Value)
 		if !IsValidMessageID(id) {
 			continue
 		}
-		switch header.Key {
-		case MessageIDHeader:
-			return id
-		case OutboxMessageIDHeader:
-			if outboxID == "" {
-				outboxID = id
-			}
-		}
+		return id
 	}
-	return outboxID
+	return ""
 }
 
 // IsValidMessageID reports whether id is safe to use as a text deduplication key.

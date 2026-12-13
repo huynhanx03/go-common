@@ -63,6 +63,7 @@ func (User) Mixin() []ent.Mixin {
         e.UUIDMixin{},                 // id: UUIDv7 primary key (time-ordered, index-friendly)
         e.PublicIDMixin{Prefix: "UR"}, // public_id: "UR20260705xK9" — the ID users see
         e.TimeMixin{},                 // created_at / updated_at (UTC + DB-side default)
+        e.VersionMixin{},              // version: starts at 1; Ent updates increment it automatically
         e.ModifierMixin{},             // created_by / updated_by (stamped from the actor)
         mixin.SoftDelete,              // deleted_at / deleted_by — see below
     }
@@ -77,6 +78,16 @@ func (User) Mixin() []ent.Mixin {
   see; keep the UUID internal.
 - `TimeMixin` — timestamps in UTC, plus `CURRENT_TIMESTAMP` database
   defaults so rows inserted outside the app are stamped too.
+- `VersionMixin` — a positive `int64` `version` column initialized to 1.
+  Ent updates increment it automatically. Pass
+  `e.WithExpectedVersion(ctx, currentVersion)` to an update that must use
+  compare-and-swap; the hook adds `WHERE version = currentVersion` to the same
+  SQL update. Updates must not call `SetVersion` or `AddVersion`; the hook
+  rejects manual version writes. Raw SQL bypasses the hook and must manage the
+  version itself. Ent upserts run as create mutations, so their conflict-update
+  clauses must still add the version increment explicitly. A bulk `Update`
+  that matches no rows returns `e.ErrVersionConflict`; `UpdateOne` keeps Ent's
+  not-found error, which the service should map to its domain conflict.
 - `ModifierMixin` — stamps the actor on create/update. Explicitly set
   values win; `ent.SkipModifier(ctx)` bypasses stamping (imports,
   migrations).

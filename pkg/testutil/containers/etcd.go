@@ -4,120 +4,144 @@ package containers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/huynhanx03/go-common/pkg/testutil/internal/dockerhost"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 // EtcdCluster controls an isolated one- or three-member etcd cluster.
 type EtcdCluster struct {
-	containers []testcontainers.Container
-	endpoints  []string
+	network         *testcontainers.DockerNetwork
+	networkCloser   *closeAction
+	containers      []testcontainers.Container
+	containerCloses []*closeAction
+	endpoints       []string
+	lifecycle       *lifecycle
 }
 
-// StartEtcd starts an isolated etcd cluster and stops it when the test ends.
-func StartEtcd(t testing.TB, members int) *EtcdCluster {
-	t.Helper()
+// NewEtcdCluster starts an isolated etcd cluster owned by the caller.
+func NewEtcdCluster(ctx context.Context, members int) (_ *EtcdCluster, retErr error) {
 	if members != 1 && members != 3 {
-		t.Fatalf("etcd cluster member count %d is unsupported", members)
+		return nil, fmt.Errorf("etcd cluster member count %d is unsupported", members)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	t.Cleanup(cancel)
-	configureDockerHost(t, ctx)
-	networkName := fmt.Sprintf("go-common-etcd-%d", time.Now().UnixNano())
-	network, err := testcontainers.GenericNetwork(ctx, testcontainers.GenericNetworkRequest{
-		NetworkRequest: testcontainers.NetworkRequest{Name: networkName, Driver: "bridge"},
-	})
+	dockerhost.Ensure(ctx)
+	dockerNetwork, err := network.New(ctx)
 	if err != nil {
-		t.Fatalf("create etcd network: %v", err)
+		return nil, fmt.Errorf("create etcd network: %w", err)
 	}
-	t.Cleanup(func() {
-		if err := network.Remove(context.Background()); err != nil {
-			t.Errorf("remove etcd network: %v", err)
-		}
-	})
 
 	cluster := &EtcdCluster{
-		containers: make([]testcontainers.Container, members),
-		endpoints:  make([]string, members),
+		network:       dockerNetwork,
+		networkCloser: newCloseAction(dockerNetwork.Remove),
+		endpoints:     make([]string, members),
 	}
+	cluster.lifecycle = newLifecycle(cluster.closeResources)
+	started := false
+	defer func() {
+		if !started {
+			if err := cleanupFailedResource(cluster.Close); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("clean up partial etcd cluster: %w", err))
+			}
+		}
+	}()
+
 	initialCluster := make([]string, members)
 	for i := range members {
-		initialCluster[i] = fmt.Sprintf("node%d=http://node%d:%s", i, i, "2380")
+		initialCluster[i] = fmt.Sprintf("node%d=http://node%d:2380", i, i)
 	}
 	clusterValue := strings.Join(initialCluster, ",")
 	for i := range members {
 		name := fmt.Sprintf("node%d", i)
-		container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-			ContainerRequest: testcontainers.ContainerRequest{
-				Image:          EtcdImage,
-				ExposedPorts:   []string{"2379/tcp"},
-				Networks:       []string{networkName},
-				NetworkAliases: map[string][]string{networkName: {name}},
-				Cmd: []string{
-					"/usr/local/bin/etcd",
-					"--name=" + name,
-					"--data-dir=/etcd-data",
-					"--listen-peer-urls=http://0.0.0.0:2380",
-					"--initial-advertise-peer-urls=http://" + name + ":2380",
-					"--listen-client-urls=http://0.0.0.0:2379",
-					"--advertise-client-urls=http://" + name + ":2379",
-					"--initial-cluster=" + clusterValue,
-					"--initial-cluster-state=new",
-					"--initial-cluster-token=" + networkName,
-				},
-				WaitingFor: wait.ForListeningPort("2379/tcp").WithStartupTimeout(2 * time.Minute),
-			},
-			Started: true,
-		})
+		container, err := testcontainers.Run(ctx, EtcdImage,
+			network.WithNetwork([]string{name}, dockerNetwork),
+			testcontainers.WithExposedPorts("2379/tcp"),
+			testcontainers.WithCmd(
+				"/usr/local/bin/etcd",
+				"--name="+name,
+				"--data-dir=/etcd-data",
+				"--listen-peer-urls=http://0.0.0.0:2380",
+				"--initial-advertise-peer-urls=http://"+name+":2380",
+				"--listen-client-urls=http://0.0.0.0:2379",
+				"--advertise-client-urls=http://"+name+":2379",
+				"--initial-cluster="+clusterValue,
+				"--initial-cluster-state=new",
+				"--initial-cluster-token="+dockerNetwork.Name,
+			),
+			testcontainers.WithWaitStrategy(wait.ForListeningPort("2379/tcp").WithStartupTimeout(2*time.Minute)),
+		)
 		if err != nil {
-			t.Fatalf("start etcd member %d: %v", i, err)
+			return nil, fmt.Errorf("start etcd member %d: %w", i, err)
 		}
-		cluster.containers[i] = container
-		t.Cleanup(func() {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cleanupCancel()
-			if err := container.Terminate(cleanupCtx); err != nil {
-				t.Errorf("terminate etcd member %d: %v", i, err)
-			}
-		})
+		cluster.containers = append(cluster.containers, container)
+		cluster.containerCloses = append(cluster.containerCloses, newCloseAction(terminateContainer(container)))
 		cluster.endpoints[i], err = container.Endpoint(ctx, "")
 		if err != nil {
-			t.Fatalf("get etcd member %d endpoint: %v", i, err)
+			return nil, fmt.Errorf("get etcd member %d endpoint: %w", i, err)
 		}
 	}
 	if err := waitForEtcdCluster(ctx, cluster.endpoints); err != nil {
-		t.Fatalf("wait for etcd cluster readiness: %v", err)
+		return nil, fmt.Errorf("wait for etcd cluster readiness: %w", err)
 	}
-	return cluster
+
+	started = true
+	return cluster, nil
 }
 
 // Endpoints returns the client endpoints in member order.
-func (c *EtcdCluster) Endpoints() []string {
-	return append([]string(nil), c.endpoints...)
+func (cluster *EtcdCluster) Endpoints() []string {
+	return append([]string(nil), cluster.endpoints...)
 }
 
 // StopMember stops one cluster member without removing its persistent data.
-func (c *EtcdCluster) StopMember(ctx context.Context, member int) error {
-	if member < 0 || member >= len(c.containers) {
+func (cluster *EtcdCluster) StopMember(ctx context.Context, member int) error {
+	if member < 0 || member >= len(cluster.containers) {
 		return fmt.Errorf("etcd member index %d is out of range", member)
 	}
 	stopTimeout := 10 * time.Second
-	return c.containers[member].Stop(ctx, &stopTimeout)
+	return cluster.containers[member].Stop(ctx, &stopTimeout)
 }
 
 // StartMember restarts one previously stopped cluster member.
-func (c *EtcdCluster) StartMember(ctx context.Context, member int) error {
-	if member < 0 || member >= len(c.containers) {
+func (cluster *EtcdCluster) StartMember(ctx context.Context, member int) error {
+	if member < 0 || member >= len(cluster.containers) {
 		return fmt.Errorf("etcd member index %d is out of range", member)
 	}
-	return c.containers[member].Start(ctx)
+	return cluster.containers[member].Start(ctx)
+}
+
+// Close terminates all cluster members and removes their network.
+func (cluster *EtcdCluster) Close(ctx context.Context) error { return cluster.lifecycle.Close(ctx) }
+
+func (cluster *EtcdCluster) closeResources(ctx context.Context) error {
+	closers := make([]func(context.Context) error, 0, len(cluster.containerCloses)+1)
+	if cluster.networkCloser != nil {
+		closers = append(closers, cluster.networkCloser.Close)
+	}
+	for _, closeAction := range cluster.containerCloses {
+		closers = append(closers, closeAction.Close)
+	}
+	return closeReverse(ctx, closers...)
+}
+
+// EtcdClusterForTest starts etcd and closes it at test cleanup.
+func EtcdClusterForTest(t testing.TB, members int) *EtcdCluster {
+	return forTest(t, "etcd cluster", 4*time.Minute, func(ctx context.Context) (*EtcdCluster, error) {
+		return NewEtcdCluster(ctx, members)
+	})
+}
+
+// Deprecated: use EtcdClusterForTest.
+func StartEtcd(t testing.TB, members int) *EtcdCluster {
+	t.Helper()
+	return EtcdClusterForTest(t, members)
 }
 
 func waitForEtcdCluster(ctx context.Context, endpoints []string) error {

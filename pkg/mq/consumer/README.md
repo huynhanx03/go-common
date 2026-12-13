@@ -1,6 +1,6 @@
 # Consumer
 
-One processing runtime for Forge, Kafka, and local message sources. Options
+One processing runtime for JetStream, Kafka, and local message sources. Options
 control workers, bounded admission, ordering, priority, and batching.
 
 ```go
@@ -12,7 +12,7 @@ processor, err := consumer.New(handle,
 if err != nil {
 	return err
 }
-defer processor.Close(shutdownContext)
+defer processor.Shutdown(shutdownContext)
 ```
 
 `Process(ctx, messages)` returns one `Result` per input, in input order:
@@ -62,9 +62,9 @@ Each batch uses one `Process` call's context and contains at most one message
 per ordered key. The worker waits up to the batch delay for further admissions,
 then flushes a partial batch. It also flushes when admission ends or a full
 queue needs the current batch to finish before admission can progress.
-Kafka also uses this delay when collecting its source window. Forge processes
-records currently available in its log. `Collect[T]` provides the same bounded
-channel gathering for other sources; channel close flushes the final window.
+Kafka also uses this delay when collecting its source window. `Collect[T]`
+provides the same bounded channel gathering for other sources; channel close
+flushes the final window.
 
 Single-message handlers automatically restore request IDs from headers. Inside
 a batch, use `MessageContext(ctx, message)` for logs about a particular message.
@@ -82,13 +82,13 @@ size messages execute or wait inside the runtime; source/client buffers are
 separate. `Process` retains result bookkeeping proportional to its input count.
 The runtime copies retained payloads and headers.
 
-Stop source adapters, then `Close(ctx)` to reject new work and drain accepted
-work. A close deadline cancels handler contexts. A handler that ignores
+Stop source adapters, then `Shutdown(ctx)` to reject new work and drain accepted
+work. A shutdown deadline cancels handler contexts. A handler that ignores
 cancellation must still return before its worker can exit.
 
-Forge: `source.Run(ctx, processor)` blocks until cancellation or retry. Kafka:
-`group.StartWithRuntime(ctx, topics, processor, onError, deadLetter)` starts
-consumption. Both leave the supplied runtime under caller ownership.
+JetStream and Kafka adapters use this runtime for bounded processing. The
+transport owns delivery acknowledgment; the application owns the handler,
+inbox transaction, and durable dead-letter destination.
 
 Only a completed contiguous source prefix is acknowledged. Effects from later
 completed messages can be replayed after an earlier failure. Processing remains

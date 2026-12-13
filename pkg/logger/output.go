@@ -8,9 +8,11 @@ import (
 	"github.com/natefinch/lumberjack"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+
+	"github.com/huynhanx03/go-common/pkg/settings"
 )
 
-func serviceFields(config LoggerConfig) []zap.Field {
+func serviceFields(config settings.Logger) []zap.Field {
 	fields := make([]zap.Field, 0, 5)
 	if config.Service != "" {
 		fields = append(fields, zap.String(fieldService, config.Service))
@@ -18,8 +20,8 @@ func serviceFields(config LoggerConfig) []zap.Field {
 	if config.ServiceNamespace != "" {
 		fields = append(fields, zap.String(fieldServiceNamespace, config.ServiceNamespace))
 	}
-	if config.Env != "" {
-		fields = append(fields, zap.String(fieldEnvironment, string(config.Env)))
+	if config.Environment != "" {
+		fields = append(fields, zap.String(fieldEnvironment, string(config.Environment)))
 	}
 	if config.Version != "" {
 		fields = append(fields, zap.String(fieldVersion, config.Version))
@@ -46,7 +48,7 @@ func consoleEncoderConfig() zapcore.EncoderConfig {
 	return config
 }
 
-func newRotator(config LoggerConfig) *lumberjack.Logger {
+func newRotator(config settings.Logger) *lumberjack.Logger {
 	return &lumberjack.Logger{
 		Filename: config.Filename, MaxSize: config.MaxSize,
 		MaxBackups: config.MaxBackups, MaxAge: config.MaxAge, Compress: config.Compress,

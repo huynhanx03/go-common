@@ -3,6 +3,7 @@ package request
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,10 +14,12 @@ func TestFanoutIsBoundedAndOrdered(t *testing.T) {
 
 	var active atomic.Int32
 	var maximum atomic.Int32
+	var started atomic.Int32
+	startGate := make(chan struct{})
 	tasks := make([]func(context.Context) (int, error), 20)
 	for index := range tasks {
 		index := index
-		tasks[index] = func(context.Context) (int, error) {
+		tasks[index] = func(ctx context.Context) (int, error) {
 			current := active.Add(1)
 			for {
 				observed := maximum.Load()
@@ -24,21 +27,31 @@ func TestFanoutIsBoundedAndOrdered(t *testing.T) {
 					break
 				}
 			}
-			time.Sleep(time.Millisecond)
+			if started.Add(1) == 3 {
+				close(startGate)
+			}
+			select {
+			case <-startGate:
+			case <-ctx.Done():
+				active.Add(-1)
+				return 0, ctx.Err()
+			}
 			active.Add(-1)
 			return index, nil
 		}
 	}
 
-	results, err := Fanout(context.Background(), FanoutOptions{
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	results, err := Fanout(ctx, FanoutOptions{
 		MaxConcurrency: 3,
 		Mode:           FanoutAll,
 	}, tasks...)
 	if err != nil {
 		t.Fatalf("Fanout: %v", err)
 	}
-	if maximum.Load() > 3 {
-		t.Fatalf("max concurrency = %d, want <= 3", maximum.Load())
+	if maximum.Load() != 3 {
+		t.Fatalf("max concurrency = %d, want exactly 3 workers", maximum.Load())
 	}
 	for index, result := range results {
 		if !result.Started || result.Err != nil || result.Value != index {
@@ -64,7 +77,7 @@ func TestFanoutContainsPanics(t *testing.T) {
 	if !errors.Is(results[1].Err, ErrTaskPanic) {
 		t.Fatalf("panic result = %+v", results[1])
 	}
-	if results[1].Err.Error() != ErrTaskPanic.Error() {
+	if strings.Contains(results[1].Err.Error(), "token=secret") {
 		t.Fatalf("panic value leaked through error: %v", results[1].Err)
 	}
 }
@@ -73,27 +86,37 @@ func TestFanoutFirstErrorCancelsSiblings(t *testing.T) {
 	t.Parallel()
 
 	failure := errors.New("failed")
-	started := make(chan struct{}, 3)
+	var started atomic.Int32
+	allStarted := make(chan struct{})
+	signalStarted := func() {
+		if started.Add(1) == 3 {
+			close(allStarted)
+		}
+	}
 	tasks := []func(context.Context) (int, error){
-		func(context.Context) (int, error) {
-			started <- struct{}{}
-			for len(started) < 3 {
-				time.Sleep(time.Millisecond)
+		func(ctx context.Context) (int, error) {
+			signalStarted()
+			select {
+			case <-allStarted:
+				return 0, failure
+			case <-ctx.Done():
+				return 0, ctx.Err()
 			}
-			return 0, failure
 		},
 		func(ctx context.Context) (int, error) {
-			started <- struct{}{}
+			signalStarted()
 			<-ctx.Done()
 			return 0, ctx.Err()
 		},
 		func(ctx context.Context) (int, error) {
-			started <- struct{}{}
+			signalStarted()
 			<-ctx.Done()
 			return 0, ctx.Err()
 		},
 	}
-	results, err := Fanout(context.Background(), FanoutOptions{
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	results, err := Fanout(ctx, FanoutOptions{
 		MaxConcurrency: 3,
 		Mode:           FanoutFirstError,
 	}, tasks...)

@@ -208,65 +208,46 @@ func TestNilRuntimeAndContextFailClosed(t *testing.T) {
 	}
 }
 
-func TestPolicyAndModelValidationBranches(t *testing.T) {
+func TestNewRuntimeRejectsInvalidSnapshots(t *testing.T) {
 	t.Parallel()
 
-	valid := internalSnapshot(1)
-	tests := []Snapshot{
-		{Revision: 0, Model: internalRBACModel},
-		{Revision: 1, Model: strings.Repeat("x", defaultMaxModelBytes+1)},
+	tests := []struct {
+		name     string
+		snapshot Snapshot
+	}{
+		{name: "zero revision", snapshot: Snapshot{Revision: 0, Model: internalRBACModel}},
+		{name: "model exceeds size limit", snapshot: Snapshot{Revision: 1, Model: strings.Repeat("x", defaultMaxModelBytes+1)}},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules: []PolicyRule{
-				{Type: "p/bad", V0: "a", V1: "b", V2: "c"},
-			},
+			name:     "invalid policy type",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: "p/bad", V0: "a", V1: "b", V2: "c"}}},
 		},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules: []PolicyRule{
-				{Type: strings.Repeat("p", maxPolicyTypeBytes+1), V0: "a", V1: "b", V2: "c"},
-			},
+			name:     "policy type exceeds size limit",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: strings.Repeat("p", maxPolicyTypeBytes+1), V0: "a", V1: "b", V2: "c"}}},
 		},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules: []PolicyRule{
-				{Type: "p", V0: " role", V1: "document", V2: "read"},
-			},
+			name:     "policy value has leading whitespace",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: "p", V0: " role", V1: "document", V2: "read"}}},
 		},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules: []PolicyRule{
-				{Type: "p", V0: "role\n", V1: "document", V2: "read"},
-			},
+			name:     "policy value has trailing whitespace",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: "p", V0: "role ", V1: "document", V2: "read"}}},
 		},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules: []PolicyRule{
-				{Type: "p", V0: "ro\nle", V1: "document", V2: "read"},
-			},
+			name:     "policy value contains a control character",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: "p", V0: "ro\nle", V1: "document", V2: "read"}}},
 		},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules: []PolicyRule{
-				{Type: "p", V0: strings.Repeat("x", defaultMaxValueBytes+1), V1: "document", V2: "read"},
-			},
+			name:     "policy value exceeds size limit",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: "p", V0: strings.Repeat("x", defaultMaxValueBytes+1), V1: "document", V2: "read"}}},
 		},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules: []PolicyRule{
-				{Type: "p", V0: "role", V1: "document", V2: "read", V3: "extra"},
-			},
+			name:     "policy has more values than the model",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: "p", V0: "role", V1: "document", V2: "read", V3: "extra"}}},
 		},
 		{
-			Revision: 1,
-			Model: `
+			name: "model policy arity exceeds maximum",
+			snapshot: Snapshot{Revision: 1, Model: `
 [request_definition]
 r = sub, obj, act
 [policy_definition]
@@ -275,113 +256,116 @@ p = v0, v1, v2, v3, v4, v5, v6
 e = some(where (p.eft == allow))
 [matchers]
 m = true
-`,
+`},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"[request_definition]\nr = sub, obj, act\n", "", 1),
+			name:     "model is missing request definition",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "[request_definition]\nr = sub, obj, act\n", "", 1)},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"[policy_definition]\np = sub, obj, act\n", "", 1),
+			name:     "model is missing policy definition",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "[policy_definition]\np = sub, obj, act\n", "", 1)},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"r = sub, obj, act", "r2 = sub, obj, act", 1),
+			name:     "request assertion has an unexpected name",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "r = sub, obj, act", "r2 = sub, obj, act", 1)},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"r = sub, obj, act", "r = sub, obj", 1),
+			name:     "request assertion has too few fields",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "r = sub, obj, act", "r = sub, obj", 1)},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"g = _, _", "g = v0, v1, v2, v3, v4, v5, v6", 1),
+			name:     "grouping assertion exceeds maximum arity",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "g = _, _", "g = v0, v1, v2, v3, v4, v5, v6", 1)},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"[role_definition]\ng = _, _\n", "", 1),
-			Rules: []PolicyRule{{Type: "g", V0: "user", V1: "role"}},
+			name:     "grouping policy has no model assertion",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "[role_definition]\ng = _, _\n", "", 1), Rules: []PolicyRule{{Type: "g", V0: "user", V1: "role"}}},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"p = sub, obj, act", "p = sub, obj, act, extra, extra2, extra3, extra4", 1),
+			name:     "policy assertion exceeds maximum arity",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "p = sub, obj, act", "p = sub, obj, act, extra, extra2, extra3, extra4", 1)},
 		},
 		{
-			Revision: 1,
-			Model: strings.Replace(internalRBACModel,
-				"g = _, _", "g = user, role", 1),
-			Rules: []PolicyRule{{Type: "g", V0: "user", V1: "role"}},
+			name:     "grouping assertion is not anonymous",
+			snapshot: Snapshot{Revision: 1, Model: strings.Replace(internalRBACModel, "g = _, _", "g = user, role", 1), Rules: []PolicyRule{{Type: "g", V0: "user", V1: "role"}}},
 		},
 		{
-			Revision: 1,
-			Model:    DefaultModel(),
-			Rules: []PolicyRule{
-				{Type: "g3", V0: "scope:a", V1: "scope:a"},
-			},
+			name:     "scope hierarchy contains a self-link",
+			snapshot: Snapshot{Revision: 1, Model: DefaultModel(), Rules: []PolicyRule{{Type: "g3", V0: "scope:a", V1: "scope:a"}}},
 		},
 		{
-			Revision: 1,
-			Model:    DefaultModel(),
-			Rules: []PolicyRule{
-				{Type: "g3", V0: "scope:a", V1: "scope:b"},
-				{Type: "g3", V0: "scope:a", V1: "scope:b"},
-			},
+			name:     "scope hierarchy contains a duplicate edge",
+			snapshot: Snapshot{Revision: 1, Model: DefaultModel(), Rules: []PolicyRule{{Type: "g3", V0: "scope:a", V1: "scope:b"}, {Type: "g3", V0: "scope:a", V1: "scope:b"}}},
 		},
 		{
-			Revision: 1,
-			Model:    DefaultModel(),
-			Rules: []PolicyRule{
-				{Type: "g3", V0: "scope:a", V1: "scope:b"},
-				{Type: "g3", V0: "scope:b", V1: "scope:a"},
-			},
+			name:     "scope hierarchy contains a cycle",
+			snapshot: Snapshot{Revision: 1, Model: DefaultModel(), Rules: []PolicyRule{{Type: "g3", V0: "scope:a", V1: "scope:b"}, {Type: "g3", V0: "scope:b", V1: "scope:a"}}},
 		},
 		{
-			Revision: 1,
-			Model:    internalRBACModel,
-			Rules:    []PolicyRule{{Type: "p2", V0: "role", V1: "document", V2: "read"}},
+			name:     "policy type has no matching model assertion",
+			snapshot: Snapshot{Revision: 1, Model: internalRBACModel, Rules: []PolicyRule{{Type: "p2", V0: "role", V1: "document", V2: "read"}}},
 		},
 	}
-	for index, candidate := range tests {
-		if _, err := NewRuntime(candidate); !errors.Is(err, ErrInvalidSnapshot) {
-			t.Errorf("case %d NewRuntime() error = %v", index, err)
-		}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := NewRuntime(test.snapshot); !errors.Is(err, ErrInvalidSnapshot) {
+				t.Fatalf("NewRuntime() error = %v, want ErrInvalidSnapshot", err)
+			}
+		})
 	}
+}
+
+func TestPrepareRejectsSnapshotOverRuleLimit(t *testing.T) {
+	t.Parallel()
 
 	limits := defaultRuntimeOptions().limits
 	limits.MaxRules = 1
-	if _, err := prepareLiveSnapshot(
-		context.Background(),
-		valid,
-		limits,
-	); !errors.Is(err, ErrInvalidSnapshot) {
-		t.Fatalf("rule limit error = %v", err)
+	if _, err := prepareLiveSnapshot(context.Background(), internalSnapshot(1), limits); !errors.Is(err, ErrInvalidSnapshot) {
+		t.Fatalf("prepareLiveSnapshot() error = %v, want ErrInvalidSnapshot", err)
 	}
-	if _, err := prepareLiveSnapshot(
-		nil,
-		valid,
-		defaultRuntimeOptions().limits,
-	); !errors.Is(err, ErrInvalidSnapshot) {
-		t.Fatalf("nil context error = %v", err)
-	}
+}
 
-	runtime, err := NewRuntime(valid)
-	if err != nil {
-		t.Fatal(err)
+func TestPrepareRejectsNilContext(t *testing.T) {
+	t.Parallel()
+
+	if _, err := prepareLiveSnapshot(nil, internalSnapshot(1), defaultRuntimeOptions().limits); !errors.Is(err, ErrInvalidSnapshot) {
+		t.Fatalf("prepareLiveSnapshot(nil context) error = %v, want ErrInvalidSnapshot", err)
 	}
-	cancelDuringRuleLoad := &cancelOnErrorCheck{Context: context.Background(), cancelAt: 3}
-	if _, err := runtime.Prepare(cancelDuringRuleLoad, internalSnapshot(2)); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Prepare(cancel during rule load) error = %v", err)
+}
+
+func TestPrepareHonorsCancellationDuringSnapshotBuild(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		context  *cancelOnErrorCheck
+		snapshot Snapshot
+	}{
+		{
+			name:     "while loading policy rules",
+			context:  &cancelOnErrorCheck{Context: context.Background(), cancelAt: 3},
+			snapshot: internalSnapshot(2),
+		},
+		{
+			name:     "after building role links",
+			context:  &cancelOnErrorCheck{Context: context.Background(), cancelAt: 2},
+			snapshot: Snapshot{Revision: 2, Model: internalRBACModel},
+		},
 	}
-	cancelAfterBuild := &cancelOnErrorCheck{Context: context.Background(), cancelAt: 2}
-	if _, err := runtime.Prepare(cancelAfterBuild, Snapshot{Revision: 2, Model: internalRBACModel}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Prepare(cancel after role links) error = %v", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			runtime, err := NewRuntime(internalSnapshot(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runtime.Prepare(test.context, test.snapshot); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Prepare() error = %v, want context.Canceled", err)
+			}
+		})
 	}
 }
 

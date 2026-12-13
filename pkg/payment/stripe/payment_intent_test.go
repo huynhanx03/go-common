@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/payment"
 )
 
@@ -25,7 +27,7 @@ func TestCreateOneTimeChargeBuildsRequest(t *testing.T) {
 	provider, captured := newTestProvider(t, paymentIntentBody)
 
 	intent, appErr := provider.CreateOneTimeCharge(context.Background(), &payment.OneTimeCharge{
-		Amount:             payment.NewMoney(4900, "usd"),
+		Amount:             money.New(4900, "usd"),
 		Description:        "Report",
 		CustomerAccountRef: "acct_1",
 		IdempotencyKey:     "charge:1",
@@ -50,7 +52,7 @@ func TestCreateOneTimeChargeBuildsRequest(t *testing.T) {
 		t.Error("succeeded intent must be confirmed")
 	}
 
-	if intent.Amount != payment.NewMoney(4900, "usd") {
+	if intent.Amount != money.New(4900, "usd") {
 		t.Fatalf("amount = %v", intent.Amount)
 	}
 
@@ -92,7 +94,7 @@ func TestCreateOneTimeChargeManualCapture(t *testing.T) {
 	provider, captured := newTestProvider(t, paymentIntentBody)
 
 	_, appErr := provider.CreateOneTimeCharge(context.Background(), &payment.OneTimeCharge{
-		Amount:        payment.NewMoney(4900, "usd"),
+		Amount:        money.New(4900, "usd"),
 		ManualCapture: true,
 	})
 	if appErr != nil {
@@ -125,7 +127,7 @@ func TestCapturePaymentFullAndPartial(t *testing.T) {
 	// Partial capture: amount_to_capture is sent.
 	if _, appErr := provider.CapturePayment(context.Background(), &payment.PaymentCapture{
 		PaymentIntentRef: "pi_1",
-		Amount:           payment.NewMoney(3000, "usd"),
+		Amount:           money.New(3000, "usd"),
 	}); appErr != nil {
 		t.Fatalf("CapturePayment (partial) returned an error: %v", appErr)
 	}

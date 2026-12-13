@@ -1,6 +1,7 @@
 package ristretto
 
 import (
+	"context"
 	"testing"
 )
 
@@ -29,7 +30,7 @@ func TestConfigOptionsReachRistrettoConstructor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Close()
+	c.Shutdown(context.Background())
 }
 
 func TestNewRejectsInvalidRistrettoConfig(t *testing.T) {

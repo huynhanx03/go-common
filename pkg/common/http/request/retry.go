@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/huynhanx03/go-common/pkg/algorithm"
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 	"github.com/huynhanx03/go-common/pkg/timer"
 )
 
@@ -228,14 +229,9 @@ func validIdempotencyKey(value string) bool {
 		return false
 	}
 	for index := 0; index < len(value); index++ {
-		character := value[index]
-		if (character >= 'a' && character <= 'z') ||
-			(character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') ||
-			character == '.' || character == '_' || character == ':' || character == '-' {
-			continue
+		if !commonbytes.IsASCIIIdentifierByte(value[index]) {
+			return false
 		}
-		return false
 	}
 	return true
 }

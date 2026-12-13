@@ -50,7 +50,6 @@ func TestNormalizeSnapshotRejectsDuplicateKeys(t *testing.T) {
 }
 
 func TestNormalizeFlagRejectsInvalidRulesAndResourceLimits(t *testing.T) {
-	base := func() Flag { return Flag{Key: "checkout"} }
 	makeValues := func(count, size int) []string {
 		values := make([]string, count)
 		for i := range values {
@@ -58,129 +57,133 @@ func TestNormalizeFlagRejectsInvalidRulesAndResourceLimits(t *testing.T) {
 		}
 		return values
 	}
+	definitionBudgetValues := makeValues(64, MaxConstraintValueLength)
+	definitionBudgetValues[len(definitionBudgetValues)-1] = strings.Repeat("x", 800)
+	escapedValues := makeValues(63, MaxConstraintValueLength)
+	for i := range escapedValues {
+		escapedValues[i] = strings.Repeat("\x00", MaxConstraintValueLength)
+	}
 
-	cases := []struct {
+	tests := []struct {
 		name string
 		flag Flag
 		want error
 	}{
-		{name: "too many constraints", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: make([]Constraint, MaxConstraintsPerRule+1)}}
-			return f
-		}(), want: ErrLimit},
-		{name: "too many variants", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: make([]Variant, MaxVariantsPerRule+1)}}
-			return f
-		}(), want: ErrLimit},
-		{name: "invalid group id", flag: func() Flag { f := base(); f.Rules = []Rule{{Rollout: 100, GroupID: "bad id"}}; return f }(), want: ErrInvalidDefinition},
-		{name: "invalid stickiness", flag: func() Flag { f := base(); f.Rules = []Rule{{Rollout: 100, Stickiness: "bad name"}}; return f }(), want: ErrInvalidDefinition},
-		{name: "rollout outside range", flag: func() Flag { f := base(); f.Rules = []Rule{{Rollout: MaxRolloutPercent + 1}}; return f }(), want: ErrInvalidDefinition},
-		{name: "invalid constraint property", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "bad name", Operator: "IN", Values: []string{"pro"}}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "oversized scalar constraint value", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "NUM_EQ", Value: strings.Repeat("1", MaxConstraintValueLength+1)}}}}
-			return f
-		}(), want: ErrLimit},
-		{name: "string operator with scalar value", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "IN", Value: "pro", Values: []string{"pro"}}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "empty string operator values", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "IN"}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "malformed numeric operand", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "age", Operator: "NUM_EQ", Value: "not-a-number"}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "numeric constraint with list values", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "age", Operator: "NUM_EQ", Value: "18", Values: []string{"18"}}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "numeric constraint case insensitive", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "age", Operator: "NUM_EQ", Value: "18", CaseInsensitive: true}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "oversized list value", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "IN", Values: []string{strings.Repeat("x", MaxConstraintValueLength+1)}}}}}
-			return f
-		}(), want: ErrLimit},
-		{name: "invalid variant name", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "bad name", Weight: VariantWeightScale}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "negative variant weight", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: -1}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "variant weight above scale", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale + 1}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "duplicate variant names", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "same", Weight: 500}, {Name: "same", Weight: 500}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "variant weights do not total scale", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale - 1}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "invalid JSON payload", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale, Payload: &Payload{Type: "json", Value: "{"}}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "unsupported payload type", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale, Payload: &Payload{Type: "binary", Value: "x"}}}}}
-			return f
-		}(), want: ErrInvalidDefinition},
-		{name: "payload exceeds encoded definition budget", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale, Payload: &Payload{Type: "string", Value: strings.Repeat("x", MaxDefinitionSize)}}}}}
-			return f
-		}(), want: ErrLimit},
-		{name: "constraint and variants exceed definition budget", flag: func() Flag {
-			f := base()
-			values := makeValues(64, MaxConstraintValueLength)
-			values[len(values)-1] = strings.Repeat("x", 800)
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "p", Operator: "IN", Values: values}}, Variants: []Variant{{Name: strings.Repeat("v", MaxIdentifierLength), Weight: VariantWeightScale}}}}
-			return f
-		}(), want: ErrLimit},
-		{name: "JSON escaping exceeds definition budget", flag: func() Flag {
-			f := base()
-			values := makeValues(63, MaxConstraintValueLength)
-			for i := range values {
-				values[i] = strings.Repeat("\x00", MaxConstraintValueLength)
-			}
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "p", Operator: "IN", Values: values}}}}
-			return f
-		}(), want: ErrLimit},
-		{name: "cumulative definition budget", flag: func() Flag {
-			f := base()
-			f.Rules = []Rule{{Rollout: 100, Constraints: []Constraint{{ContextName: "p", Operator: "IN", Values: makeValues(65, 1024)}}}}
-			return f
-		}(), want: ErrLimit},
+		{
+			name: "too many constraints",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: make([]Constraint, MaxConstraintsPerRule+1)}),
+			want: ErrLimit,
+		},
+		{
+			name: "too many variants",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: make([]Variant, MaxVariantsPerRule+1)}),
+			want: ErrLimit,
+		},
+		{name: "invalid group ID", flag: flagWithRule(Rule{Rollout: 100, GroupID: "bad id"}), want: ErrInvalidDefinition},
+		{name: "invalid stickiness property", flag: flagWithRule(Rule{Rollout: 100, Stickiness: "bad name"}), want: ErrInvalidDefinition},
+		{name: "rollout above maximum", flag: flagWithRule(Rule{Rollout: MaxRolloutPercent + 1}), want: ErrInvalidDefinition},
+		{
+			name: "invalid constraint property",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "bad name", Operator: "IN", Values: []string{"pro"}}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "oversized numeric operand",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "NUM_EQ", Value: strings.Repeat("1", MaxConstraintValueLength+1)}}}),
+			want: ErrLimit,
+		},
+		{
+			name: "string operator with scalar operand",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "IN", Value: "pro", Values: []string{"pro"}}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "string operator without values",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "IN"}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "malformed numeric operand",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "age", Operator: "NUM_EQ", Value: "not-a-number"}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "numeric operator with list values",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "age", Operator: "NUM_EQ", Value: "18", Values: []string{"18"}}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "numeric operator with case-insensitive matching",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "age", Operator: "NUM_EQ", Value: "18", CaseInsensitive: true}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "oversized list value",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "plan", Operator: "IN", Values: []string{strings.Repeat("x", MaxConstraintValueLength+1)}}}}),
+			want: ErrLimit,
+		},
+		{
+			name: "invalid variant name",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "bad name", Weight: VariantWeightScale}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "negative variant weight",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: -1}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "variant weight above scale",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale + 1}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "duplicate variant names",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "same", Weight: 500}, {Name: "same", Weight: 500}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "variant weights do not total the scale",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale - 1}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "invalid JSON payload",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale, Payload: &Payload{Type: "json", Value: "{"}}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "unsupported payload type",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale, Payload: &Payload{Type: "binary", Value: "x"}}}}),
+			want: ErrInvalidDefinition,
+		},
+		{
+			name: "payload exceeds definition budget",
+			flag: flagWithRule(Rule{Rollout: 100, Variants: []Variant{{Name: "v1", Weight: VariantWeightScale, Payload: &Payload{Type: "string", Value: strings.Repeat("x", MaxDefinitionSize)}}}}),
+			want: ErrLimit,
+		},
+		{
+			name: "constraints and variants exceed definition budget",
+			flag: flagWithRule(Rule{
+				Rollout:     100,
+				Constraints: []Constraint{{ContextName: "p", Operator: "IN", Values: definitionBudgetValues}},
+				Variants:    []Variant{{Name: strings.Repeat("v", MaxIdentifierLength), Weight: VariantWeightScale}},
+			}),
+			want: ErrLimit,
+		},
+		{
+			name: "JSON escaping exceeds definition budget",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "p", Operator: "IN", Values: escapedValues}}}),
+			want: ErrLimit,
+		},
+		{
+			name: "cumulative constraint values exceed definition budget",
+			flag: flagWithRule(Rule{Rollout: 100, Constraints: []Constraint{{ContextName: "p", Operator: "IN", Values: makeValues(65, 1024)}}}),
+			want: ErrLimit,
+		},
 	}
 
-	for _, test := range cases {
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := NormalizeFlag(test.flag); !errors.Is(err, ErrInvalidDefinition) || !errors.Is(err, test.want) {
 				t.Fatalf("NormalizeFlag() error = %v, want invalid definition and %v", err, test.want)
@@ -195,19 +198,24 @@ func TestNormalizeSnapshotRejectsInvalidScopeAndRevision(t *testing.T) {
 		name      string
 		requested Scope
 		snapshot  Snapshot
+		want      error
 	}{
-		{name: "invalid requested scope", requested: Scope{Environment: "prod"}, snapshot: Snapshot{Scope: scope, Revision: 1}},
-		{name: "source scope mismatch", requested: scope, snapshot: Snapshot{Scope: Scope{Namespace: "other", Environment: "prod"}, Revision: 1}},
-		{name: "negative revision", requested: scope, snapshot: Snapshot{Scope: scope, Revision: -1}},
-		{name: "flags without a revision", requested: scope, snapshot: Snapshot{Scope: scope, Flags: []Flag{{Key: "checkout"}}}},
+		{name: "invalid requested scope", requested: Scope{Environment: "prod"}, snapshot: Snapshot{Scope: scope, Revision: 1}, want: ErrInvalidConfig},
+		{name: "source scope mismatch", requested: scope, snapshot: Snapshot{Scope: Scope{Namespace: "other", Environment: "prod"}, Revision: 1}, want: ErrInvalidDefinition},
+		{name: "negative revision", requested: scope, snapshot: Snapshot{Scope: scope, Revision: -1}, want: ErrInvalidDefinition},
+		{name: "flags without a revision", requested: scope, snapshot: Snapshot{Scope: scope, Flags: []Flag{{Key: "checkout"}}}, want: ErrInvalidDefinition},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := NormalizeSnapshot(test.requested, test.snapshot); !errors.Is(err, ErrInvalidDefinition) && !errors.Is(err, ErrInvalidConfig) {
-				t.Fatalf("NormalizeSnapshot() error = %v, want invalid scope or definition", err)
+			if _, err := NormalizeSnapshot(test.requested, test.snapshot); !errors.Is(err, test.want) {
+				t.Fatalf("NormalizeSnapshot() error = %v, want %v", err, test.want)
 			}
 		})
 	}
+}
+
+func flagWithRule(rule Rule) Flag {
+	return Flag{Key: "checkout", Rules: []Rule{rule}}
 }
 
 func TestNormalizeSnapshotRejectsFlagAndSnapshotSizeLimits(t *testing.T) {

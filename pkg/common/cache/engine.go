@@ -16,7 +16,7 @@ type L1Engine interface {
 	DeleteValueWithVersion(ctx context.Context, versionKey, storageKey, token string) error
 	Revoke(ctx context.Context, key string) error
 	RevokeMany(ctx context.Context, keys ...string) error
-	Close()
+	Shutdown(ctx context.Context) error
 }
 
 // L2Engine is the shared byte tier; Fetch encodes objects only when writing here.
@@ -27,5 +27,5 @@ type L2Engine interface {
 	DeleteValueWithVersion(ctx context.Context, versionKey, storageKey, token string) error
 	Revoke(ctx context.Context, key string) error
 	RevokeMany(ctx context.Context, keys ...string) error
-	Close()
+	Shutdown(ctx context.Context) error
 }

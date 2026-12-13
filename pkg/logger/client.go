@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sync"
@@ -12,7 +13,6 @@ import (
 	"github.com/huynhanx03/go-common/pkg/settings"
 )
 
-// Logger writes structured entries enriched with request, trace, and source identity.
 type Logger struct {
 	base       *zap.Logger
 	level      zap.AtomicLevel
@@ -21,65 +21,24 @@ type Logger struct {
 	callerSkip int
 }
 
-// Output selects the logger's single output path.
-type Output string
-
-const (
-	OutputStdout Output = defaultOutput
-	OutputOTLP   Output = "otlp"
-)
-
 type loggerLifecycle struct {
-	once     sync.Once
-	shutdown func() error
-	err      error
+	shutdownOnce sync.Once
+	shutdown     func(context.Context) error
+	shutdownErr  error
 }
 
-func (lifecycle *loggerLifecycle) close() error {
-	if lifecycle == nil {
-		return nil
-	}
-	lifecycle.once.Do(func() {
-		lifecycle.err = lifecycle.shutdown()
+func (lifecycle *loggerLifecycle) shutdownWith(ctx context.Context) error {
+	lifecycle.shutdownOnce.Do(func() {
+		lifecycle.shutdownErr = lifecycle.shutdown(ctx)
 	})
-	return lifecycle.err
+	return lifecycle.shutdownErr
 }
 
-// LoggerConfig controls output, service metadata, rotation, sampling, and level.
-type LoggerConfig struct {
-	// Mode selects readable console output in dev and JSON output otherwise.
-	Mode settings.Env
-	// Level is the minimum level; it defaults to debug in dev and info otherwise.
-	Level string
-	// Service metadata identifies this process in logs and telemetry.
-	Service          string
-	ServiceNamespace string
-	ProcessRole      string
-	Env              settings.Env
-	Version          string
+func noopShutdown(context.Context) error { return nil }
 
-	// Output chooses stdout or OTLP. OTLP is asynchronous and uses a bounded
-	// queue; it does not fall back to stdout or a file when export fails.
-	Output       Output
-	OTLPEndpoint string
-
-	// Filename enables an additional rotating JSON file output.
-	Filename   string
-	MaxSize    int // megabytes
-	MaxBackups int
-	MaxAge     int // days
-	Compress   bool
-
-	// Sampling limits repeated messages outside dev mode.
-	SamplingInitial    int
-	SamplingThereafter int
-	DisableSampling    bool
-}
-
-// NewLogger validates configuration and creates the configured structured
-// logger. OTLP output is the only sink when selected.
-func NewLogger(config LoggerConfig) (*Logger, error) {
-	config = config.withDefaults()
+func NewLogger(config settings.Logger) (*Logger, error) {
+	config = withDefaults(config)
+	environment := effectiveEnvironment(config)
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
@@ -95,11 +54,11 @@ func NewLogger(config LoggerConfig) (*Logger, error) {
 
 	atomicLevel := zap.NewAtomicLevelAt(level)
 	var core zapcore.Core
-	var lifecycle *loggerLifecycle
+	lifecycle := &loggerLifecycle{shutdown: noopShutdown}
 	switch config.Output {
 	case OutputStdout:
 		cores := make([]zapcore.Core, 0, 2)
-		if config.Mode.IsDev() {
+		if environment.IsDev() {
 			cores = append(cores, zapcore.NewCore(
 				zapcore.NewConsoleEncoder(consoleEncoderConfig()), zapcore.AddSync(os.Stdout), atomicLevel,
 			))
@@ -124,7 +83,7 @@ func NewLogger(config LoggerConfig) (*Logger, error) {
 	default:
 		return nil, ErrInvalidConfig
 	}
-	if !config.Mode.IsDev() && !config.DisableSampling {
+	if !environment.IsDev() && !config.DisableSampling {
 		core = zapcore.NewSamplerWithOptions(core, time.Second, config.SamplingInitial, config.SamplingThereafter)
 	}
 	if config.Output == OutputStdout {
@@ -136,9 +95,7 @@ func NewLogger(config LoggerConfig) (*Logger, error) {
 	return &Logger{base: zap.New(core, options...), level: atomicLevel, output: config.Output, lifecycle: lifecycle}, nil
 }
 
-// MustNewLogger creates a logger or panics when configuration is invalid.
-// Deprecated: call NewLogger and handle its error.
-func MustNewLogger(config LoggerConfig) *Logger {
+func MustNewLogger(config settings.Logger) *Logger {
 	log, err := NewLogger(config)
 	if err != nil {
 		panic(err)
@@ -146,16 +103,14 @@ func MustNewLogger(config LoggerConfig) *Logger {
 	return log
 }
 
-// Wrap adapts an injected Zap logger to the context-aware logger API.
 func Wrap(base *zap.Logger) *Logger {
 	return &Logger{
-		base:   base.WithOptions(zap.AddCallerSkip(1), zap.AddStacktrace(zapcore.ErrorLevel)),
-		output: OutputStdout,
+		base:      base.WithOptions(zap.AddCallerSkip(1), zap.AddStacktrace(zapcore.ErrorLevel)),
+		output:    OutputStdout,
+		lifecycle: &loggerLifecycle{shutdown: noopShutdown},
 	}
 }
 
-// WithCallerSkip returns a logger that skips additional wrapper frames when
-// recording code location fields.
 func (log *Logger) WithCallerSkip(skip int) *Logger {
 	if skip <= 0 {
 		return log

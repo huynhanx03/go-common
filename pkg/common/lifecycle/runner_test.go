@@ -135,8 +135,8 @@ func TestRunnerRequiredExitCancelsSiblingsAndPreservesPrimaryError(t *testing.T)
 	if !errors.Is(err, shutdownFailure) {
 		t.Fatalf("Run error %v does not aggregate shutdown error", err)
 	}
-	var componentError *ComponentError
-	if !errors.As(err, &componentError) || componentError.Component != "listener" || componentError.Operation != "run" {
+	var componentError *RegistrationError
+	if !errors.As(err, &componentError) || componentError.Name != "listener" || componentError.Operation != "run" {
 		t.Fatalf("Run error does not identify failed component: %v", err)
 	}
 	select {
@@ -242,8 +242,8 @@ func TestRunnerBoundsRunDrainWhenComponentViolatesCancellationContract(t *testin
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Run error = %v, want bounded drain deadline", err)
 		}
-		var componentError *ComponentError
-		if !errors.As(err, &componentError) || componentError.Component != "stuck" || componentError.Operation != "drain" {
+		var componentError *RegistrationError
+		if !errors.As(err, &componentError) || componentError.Name != "stuck" || componentError.Operation != "drain" {
 			t.Fatalf("Run error does not identify undrained component: %v", err)
 		}
 	case <-time.After(300 * time.Millisecond):
@@ -316,7 +316,7 @@ func TestRunnerContainsPanics(t *testing.T) {
 			t.Fatalf("Add: %v", err)
 		}
 		err := runner.Run(context.Background())
-		if !errors.Is(err, ErrComponentPanic) || !strings.Contains(err.Error(), "panic-run") {
+		if !errors.Is(err, ErrLifecyclePanic) || !strings.Contains(err.Error(), "panic-run") {
 			t.Fatalf("Run panic error = %v", err)
 		}
 		if strings.Contains(err.Error(), secret) {
@@ -336,7 +336,7 @@ func TestRunnerContainsPanics(t *testing.T) {
 			t.Fatalf("Add: %v", err)
 		}
 		err := runner.Shutdown(context.Background())
-		if !errors.Is(err, ErrComponentPanic) || !strings.Contains(err.Error(), "panic-shutdown") {
+		if !errors.Is(err, ErrLifecyclePanic) || !strings.Contains(err.Error(), "panic-shutdown") {
 			t.Fatalf("Shutdown panic error = %v", err)
 		}
 	})
@@ -368,8 +368,8 @@ func TestRunnerShutdownIsBoundedAndIdempotent(t *testing.T) {
 		t.Fatalf("Shutdown exceeded total bound: %v", elapsed)
 	}
 	second := runner.Shutdown(context.Background())
-	if second == nil || second.Error() != first.Error() {
-		t.Fatalf("repeated Shutdown = %v, want cached %v", second, first)
+	if !errors.Is(second, context.DeadlineExceeded) {
+		t.Fatalf("repeated Shutdown error = %v, want deadline exceeded", second)
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("Shutdown callback calls = %d, want 1", got)
@@ -387,10 +387,10 @@ func TestRunnerValidatesRegistrationAndState(t *testing.T) {
 	if err := runner.Add(component, ComponentOptions{ShutdownTimeout: time.Second}); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := runner.Add(component, ComponentOptions{ShutdownTimeout: time.Second}); !errors.Is(err, ErrDuplicateComponent) {
+	if err := runner.Add(component, ComponentOptions{ShutdownTimeout: time.Second}); !errors.Is(err, ErrDuplicateRegistration) {
 		t.Fatalf("duplicate Add error = %v", err)
 	}
-	if err := runner.Add(testComponent{name: "bad name"}, ComponentOptions{ShutdownTimeout: time.Second}); !errors.Is(err, ErrInvalidComponent) {
+	if err := runner.Add(testComponent{name: "bad name"}, ComponentOptions{ShutdownTimeout: time.Second}); !errors.Is(err, ErrInvalidRegistration) {
 		t.Fatalf("invalid name Add error = %v", err)
 	}
 	if err := runner.Add(testComponent{name: "negative"}, ComponentOptions{ShutdownTimeout: -time.Second}); !errors.Is(err, ErrInvalidOptions) {
@@ -461,7 +461,7 @@ func TestRunnerConcurrentShutdownAndEmptyRun(t *testing.T) {
 	})
 }
 
-func TestRunnerRejectsNilPanickingAndExcessComponents(t *testing.T) {
+func TestRunnerRejectsInvalidComponentsAndExcessRegistrations(t *testing.T) {
 	t.Parallel()
 
 	var nilRunner *Runner
@@ -476,11 +476,11 @@ func TestRunnerRejectsNilPanickingAndExcessComponents(t *testing.T) {
 	}
 
 	var typedNil *pointerComponent
-	runner := newTestRunner(t, Options{MaxComponents: 1})
-	if err := runner.Add(typedNil, ComponentOptions{}); !errors.Is(err, ErrInvalidComponent) {
+	runner := newTestRunner(t, Options{MaxRegistrations: 1})
+	if err := runner.Add(typedNil, ComponentOptions{}); !errors.Is(err, ErrInvalidRegistration) {
 		t.Fatalf("typed nil Add error = %v", err)
 	}
-	if err := runner.Add(panickingNameComponent{}, ComponentOptions{}); !errors.Is(err, ErrComponentPanic) {
+	if err := runner.Add(panickingNameComponent{}, ComponentOptions{}); !errors.Is(err, ErrLifecyclePanic) {
 		t.Fatalf("panicking Name error = %v", err)
 	}
 	if err := runner.Add(testComponent{name: "first"}, ComponentOptions{}); err != nil {

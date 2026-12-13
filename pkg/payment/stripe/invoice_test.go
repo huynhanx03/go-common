@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/huynhanx03/go-common/pkg/payment"
+	"github.com/huynhanx03/go-common/pkg/money"
 )
 
 const taxedInvoiceBody = `{
@@ -40,11 +40,11 @@ func TestFetchInvoiceMapsMoneyAndTax(t *testing.T) {
 		t.Fatalf("FetchInvoice returned an error: %v", appErr)
 	}
 
-	if inv.Total != payment.NewMoney(11000, "usd") {
+	if inv.Total != money.New(11000, "usd") {
 		t.Fatalf("Total = %v", inv.Total)
 	}
 
-	if inv.TotalExcludingTax != payment.NewMoney(10000, "usd") {
+	if inv.TotalExcludingTax != money.New(10000, "usd") {
 		t.Fatalf("TotalExcludingTax = %v", inv.TotalExcludingTax)
 	}
 
@@ -52,7 +52,7 @@ func TestFetchInvoiceMapsMoneyAndTax(t *testing.T) {
 		t.Fatal("AutomaticTax must be true")
 	}
 
-	if inv.Tax != payment.NewMoney(1000, "usd") {
+	if inv.Tax != money.New(1000, "usd") {
 		t.Fatalf("Tax = %v, want 1000 usd", inv.Tax)
 	}
 
@@ -61,7 +61,7 @@ func TestFetchInvoiceMapsMoneyAndTax(t *testing.T) {
 	}
 
 	tax := inv.TaxBreakdown[0]
-	if tax.Amount != payment.NewMoney(1000, "usd") || tax.TaxableAmount != payment.NewMoney(10000, "usd") {
+	if tax.Amount != money.New(1000, "usd") || tax.TaxableAmount != money.New(10000, "usd") {
 		t.Fatalf("tax breakdown amounts = %+v", tax)
 	}
 
@@ -78,11 +78,11 @@ func TestFetchInvoiceMapsMoneyAndTax(t *testing.T) {
 	}
 
 	line := inv.Lines[0]
-	if line.Amount != payment.NewMoney(10000, "usd") {
+	if line.Amount != money.New(10000, "usd") {
 		t.Fatalf("line amount = %v", line.Amount)
 	}
 
-	if len(line.TaxAmounts) != 1 || line.TaxAmounts[0].Amount != payment.NewMoney(1000, "usd") {
+	if len(line.TaxAmounts) != 1 || line.TaxAmounts[0].Amount != money.New(1000, "usd") {
 		t.Fatalf("line tax amounts = %+v", line.TaxAmounts)
 	}
 }

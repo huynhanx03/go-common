@@ -111,8 +111,8 @@ func TestNewEvaluatesFromConfiguredSource(t *testing.T) {
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if err := client.Close(ctx); err != nil {
-			t.Errorf("Close() error = %v", err)
+		if err := client.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown() error = %v", err)
 		}
 	}()
 
@@ -132,7 +132,7 @@ func TestNewUsesDefaultRefreshAndSourceTimeout(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := client.Close(ctx); err != nil {
-		t.Fatalf("Close() = %v", err)
+	if err := client.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown() = %v", err)
 	}
 }

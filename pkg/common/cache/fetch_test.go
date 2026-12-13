@@ -3,7 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
-	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +21,22 @@ type readOnceL2 struct {
 	calls atomic.Int32
 }
 
+type writeSignalL1 struct {
+	*memoryL1
+	writeObserved chan any
+}
+
+func (l1 *writeSignalL1) SetWithVersion(ctx context.Context, versionKey, storageKey string, value any, ttl time.Duration, token string) error {
+	if err := l1.memoryL1.SetWithVersion(ctx, versionKey, storageKey, value, ttl, token); err != nil {
+		return err
+	}
+	select {
+	case l1.writeObserved <- value:
+	default:
+	}
+	return nil
+}
+
 func (m *readOnceL2) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if key == m.key && m.calls.Add(1) == 1 {
 		return nil, false, nil
@@ -31,55 +47,117 @@ func (m *readOnceL2) Get(ctx context.Context, key string) ([]byte, bool, error) 
 	return m.memoryL2.Get(ctx, key)
 }
 
-func TestFetchValidationAndLoaderOutcomes(t *testing.T) {
+func TestFetchRejectsInvalidRequestsBeforeCallingLoader(t *testing.T) {
 	c := newTestCache(t, newMemoryL1(), nil)
-	defer c.Close()
-	for _, tc := range []struct {
-		key string
-		ttl time.Duration
-	}{{"", time.Minute}, {"x", 0}, {"x", -time.Second}, {string(make([]byte, MaxKeyBytes+1)), time.Minute}} {
-		if _, err := Fetch[int](context.Background(), c, tc.key, tc.ttl, func(context.Context) (int, error) { return 0, nil }); !errors.Is(err, ErrInvalidConfig) {
-			t.Errorf("Fetch invalid input = %v", err)
-		}
+	defer c.Shutdown(context.Background())
+	var loaderCalls int
+	cases := []struct {
+		name string
+		key  string
+		ttl  time.Duration
+	}{
+		{name: "empty key", ttl: time.Minute},
+		{name: "zero TTL", key: "key"},
+		{name: "negative TTL", key: "key", ttl: -time.Second},
+		{name: "key exceeds maximum length", key: string(make([]byte, MaxKeyBytes+1)), ttl: time.Minute},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Fetch[int](context.Background(), c, tc.key, tc.ttl, func(context.Context) (int, error) {
+				loaderCalls++
+				return 1, nil
+			})
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("Fetch() error = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+	if loaderCalls != 0 {
+		t.Fatalf("loader calls = %d, want 0", loaderCalls)
+	}
+}
+
+func TestFetchRejectsCanceledContextBeforeCallingLoader(t *testing.T) {
+	c := newTestCache(t, newMemoryL1(), nil)
+	defer c.Shutdown(context.Background())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := Fetch[int](ctx, c, "key", time.Minute, func(context.Context) (int, error) { return 0, nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled Fetch = %v", err)
 	}
-	wantErr := errors.New("loader failed")
-	if _, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) { return 0, wantErr }); !errors.Is(err, wantErr) {
-		t.Fatalf("loader error = %v", err)
+	if len(c.tiers.l1.(*memoryL1).values) != 0 {
+		t.Fatal("canceled Fetch changed the cache")
 	}
 }
 
-func TestFetchFallsBackForCorruptAndExpiredL2Entries(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"malformed": []byte("{"),
-		"expired": func() []byte {
-			b, _ := encodeEntry(entry[int]{Value: 1, ExpireAt: time.Now().Add(-time.Minute).UnixMilli()})
-			return b
-		}(),
-	} {
-		t.Run(name, func(t *testing.T) {
+func TestFetchDoesNotCacheLoaderErrors(t *testing.T) {
+	c := newTestCache(t, newMemoryL1(), newMemoryL2())
+	defer c.Shutdown(context.Background())
+	wantErr := errors.New("loader failed")
+	loaderCalls := 0
+	loader := func(context.Context) (int, error) {
+		loaderCalls++
+		if loaderCalls == 1 {
+			return 0, wantErr
+		}
+		return 7, nil
+	}
+	if _, err := Fetch[int](context.Background(), c, "key", time.Minute, loader); !errors.Is(err, wantErr) {
+		t.Fatalf("first Fetch() error = %v, want loader error", err)
+	}
+	if value, err := Fetch[int](context.Background(), c, "key", time.Minute, loader); err != nil || value != 7 {
+		t.Fatalf("Fetch() after loader error = %d, %v; want 7, nil", value, err)
+	}
+	if loaderCalls != 2 {
+		t.Fatalf("loader calls = %d, want 2", loaderCalls)
+	}
+}
+
+func TestFetchFallsBackForInvalidL2Entries(t *testing.T) {
+	expired, err := encodeEntry(entry[int]{Value: 1, ExpireAt: time.Now().Add(-time.Minute).UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{name: "malformed", data: []byte("{")},
+		{name: "expired", data: expired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			l2 := newMemoryL2()
 			l2.versions["key"] = "v1"
-			l2.values["key"] = data
+			l2.values["key"] = tc.data
 			c := newTestCache(t, newMemoryL1(), l2)
-			defer c.Close()
-			got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) { return 7, nil })
+			defer c.Shutdown(context.Background())
+
+			loaderCalls := 0
+			got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) {
+				loaderCalls++
+				return 7, nil
+			})
 			if err != nil || got != 7 {
-				t.Fatalf("Fetch fallback = %d, %v", got, err)
+				t.Fatalf("Fetch() = %d, %v; want 7, nil", got, err)
+			}
+			if loaderCalls != 1 {
+				t.Fatalf("loader calls = %d, want 1", loaderCalls)
 			}
 		})
 	}
-	l2 := newMemoryL2()
-	l2.errors["get"] = errors.New("backend unavailable")
-	c := newTestCache(t, newMemoryL1(), l2)
-	defer c.Close()
-	if got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) { return 8, nil }); err != nil || got != 8 {
-		t.Fatalf("Fetch backend fallback = %d, %v", got, err)
-	}
+
+	t.Run("unavailable backend", func(t *testing.T) {
+		l2 := newMemoryL2()
+		l2.errors["get"] = errors.New("backend unavailable")
+		c := newTestCache(t, newMemoryL1(), l2)
+		defer c.Shutdown(context.Background())
+
+		got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) { return 8, nil })
+		if err != nil || got != 8 {
+			t.Fatalf("Fetch() fallback = %d, %v; want 8, nil", got, err)
+		}
+	})
 }
 
 func TestFetchRechecksPositiveAndNegativeEntriesBeforeLoading(t *testing.T) {
@@ -90,7 +168,7 @@ func TestFetchRechecksPositiveAndNegativeEntriesBeforeLoading(t *testing.T) {
 	l2 := &readOnceL2{memoryL2: newMemoryL2(), key: "key", data: encoded}
 	l2.versions["key"] = "v1"
 	c := newTestCache(t, newMemoryL1(), l2)
-	defer c.Close()
+	defer c.Shutdown(context.Background())
 	if got, err := Fetch[string](context.Background(), c, "key", time.Minute, func(context.Context) (string, error) { t.Fatal("loader ran after positive recheck"); return "", nil }); err != nil || got != "ready" {
 		t.Fatalf("positive recheck = %q, %v", got, err)
 	}
@@ -98,51 +176,101 @@ func TestFetchRechecksPositiveAndNegativeEntriesBeforeLoading(t *testing.T) {
 	l1 := &delayedNegativeL1{memoryL1: newMemoryL1(), negativeKey: "missing" + NegativeKeySuffix}
 	l1.values[l1.negativeKey] = entry[struct{}]{Negative: true, ExpireAt: time.Now().Add(time.Minute).UnixMilli()}
 	c2 := newTestCache(t, l1, nil)
-	defer c2.Close()
+	defer c2.Shutdown(context.Background())
 	if _, err := Fetch[int](context.Background(), c2, "missing", time.Minute, func(context.Context) (int, error) { t.Fatal("loader ran after negative recheck"); return 0, nil }); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("negative recheck = %v", err)
 	}
 }
 
-func TestReadRejectsInvalidEntriesAndPromotesL2NegativeEntries(t *testing.T) {
-	ctx := context.Background()
-	l1 := newMemoryL1()
-	c := newTestCache(t, l1, nil)
-	defer c.Close()
-	f := fetcher[string]{cache: c, key: "key"}
-	for name, value := range map[string]any{"wrong type": "value", "negative": entry[string]{Negative: true, ExpireAt: time.Now().Add(time.Minute).UnixMilli()}, "expired": entry[string]{ExpireAt: time.Now().Add(-time.Minute).UnixMilli()}} {
-		l1.values["key"] = value
-		if _, ok := f.read(ctx); ok {
-			t.Errorf("read accepted %s value", name)
-		}
-		delete(l1.values, "key")
+func TestFetchFallsBackWhenL1ContainsInvalidEntries(t *testing.T) {
+	expired := entry[int]{Value: 1, ExpireAt: time.Now().Add(-time.Minute).UnixMilli()}
+	cases := []struct {
+		name  string
+		value any
+	}{
+		{name: "wrong type", value: "unexpected"},
+		{name: "negative entry", value: entry[int]{Negative: true, ExpireAt: time.Now().Add(time.Minute).UnixMilli()}},
+		{name: "expired entry", value: expired},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l1 := newMemoryL1()
+			l1.versions["key"] = "v1"
+			l1.values["key"] = tc.value
+			c := newTestCache(t, l1, nil)
+			defer c.Shutdown(context.Background())
 
-	l2 := newMemoryL2()
-	l2.versions["absent"] = "v1"
-	negative, err := encodeNegativeEntry(time.Minute)
+			loaderCalls := 0
+			loader := func(context.Context) (int, error) {
+				loaderCalls++
+				return 7, nil
+			}
+			if value, err := Fetch[int](context.Background(), c, "key", time.Minute, loader); err != nil || value != 7 {
+				t.Fatalf("Fetch() = %d, %v; want 7, nil", value, err)
+			}
+			if value, err := Fetch[int](context.Background(), c, "key", time.Minute, loader); err != nil || value != 7 {
+				t.Fatalf("Fetch() after repair = %d, %v; want 7, nil", value, err)
+			}
+			if loaderCalls != 1 {
+				t.Fatalf("loader calls = %d, want 1 after cache repair", loaderCalls)
+			}
+		})
+	}
+}
+
+func TestFetchPromotesL2NegativeEntriesAndRejectsInvalidOnes(t *testing.T) {
+	validNegative, err := encodeNegativeEntry(time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l2.values["absent"+NegativeKeySuffix] = negative
-	c2 := newTestCache(t, newMemoryL1(), l2)
-	defer c2.Close()
-	f2 := fetcher[int]{cache: c2, key: "absent"}
-	if !f2.readNegative(ctx) || !f2.readNegative(ctx) {
-		t.Fatal("L2 or promoted L1 negative entry was missed")
+	l1, l2 := newMemoryL1(), newMemoryL2()
+	l2.versions["missing"] = "v1"
+	l2.values["missing"+NegativeKeySuffix] = validNegative
+	c := newTestCache(t, l1, l2)
+	defer c.Shutdown(context.Background())
+	loaderCalls := 0
+	loader := func(context.Context) (int, error) {
+		loaderCalls++
+		return 0, nil
 	}
-	for name, data := range map[string][]byte{"malformed": []byte("{"), "positive": func() []byte {
-		b, _ := encodeEntry(entry[struct{}]{ExpireAt: time.Now().Add(time.Minute).UnixMilli()})
-		return b
-	}(), "expired": func() []byte {
-		b, _ := encodeEntry(entry[struct{}]{ExpireAt: time.Now().Add(-time.Minute).UnixMilli(), Negative: true})
-		return b
-	}()} {
-		delete(c2.tiers.l1.(*memoryL1).values, "absent"+NegativeKeySuffix)
-		l2.values["absent"+NegativeKeySuffix] = data
-		if f2.readNegative(ctx) {
-			t.Errorf("readNegative accepted %s entry", name)
+	for range 2 {
+		if _, err := Fetch[int](context.Background(), c, "missing", time.Minute, loader); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Fetch() error = %v, want ErrNotFound", err)
 		}
+	}
+	if loaderCalls != 0 {
+		t.Fatalf("loader calls = %d, want 0", loaderCalls)
+	}
+	if _, ok := l1.Get(context.Background(), "missing"+NegativeKeySuffix); !ok {
+		t.Fatal("L2 negative entry was not promoted to L1")
+	}
+
+	invalidPositive, err := encodeEntry(entry[struct{}]{ExpireAt: time.Now().Add(time.Minute).UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredNegative, err := encodeEntry(entry[struct{}]{ExpireAt: time.Now().Add(-time.Minute).UnixMilli(), Negative: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidCases := []struct {
+		name string
+		data []byte
+	}{
+		{name: "malformed", data: []byte("{")},
+		{name: "positive entry", data: invalidPositive},
+		{name: "expired entry", data: expiredNegative},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			key := "missing-" + tc.name
+			l2.versions[key] = "v1"
+			l2.values[key+NegativeKeySuffix] = tc.data
+			got, fetchErr := Fetch[int](context.Background(), c, key, time.Minute, func(context.Context) (int, error) { return 9, nil })
+			if fetchErr != nil || got != 9 {
+				t.Fatalf("Fetch() fallback = %d, %v; want 9, nil", got, fetchErr)
+			}
+		})
 	}
 }
 
@@ -150,6 +278,8 @@ func TestSingleflightCancellationAndLoaderErrors(t *testing.T) {
 	var group singleflight.Group
 	started, release := make(chan struct{}), make(chan struct{})
 	done := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
 	go func() {
 		defer close(done)
 		_, _ = doTypedContext[int](context.Background(), &group, "key", func() (int, error) {
@@ -158,21 +288,29 @@ func TestSingleflightCancellationAndLoaderErrors(t *testing.T) {
 			return 1, nil
 		})
 	}()
-	<-started
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("singleflight loader did not start")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := doTypedContext[int](ctx, &group, "key", func() (int, error) { return 0, nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled waiter = %v", err)
 	}
-	close(release)
-	<-done
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("singleflight loader did not finish after release")
+	}
 	var failed singleflight.Group
 	if _, err := doTypedContext[int](context.Background(), &failed, "failed", func() (int, error) { return 0, ErrNotFound }); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("singleflight error = %v", err)
 	}
 }
 
-func TestRefreshLifecycleAndXFetch(t *testing.T) {
+func TestDetachedContextPreservesDeadlineWithoutParentCancellation(t *testing.T) {
 	base := context.Background()
 	detached, cancel := detachedContext(base)
 	if detached.Err() != nil {
@@ -186,6 +324,16 @@ func TestRefreshLifecycleAndXFetch(t *testing.T) {
 	if _, ok := detached.Deadline(); !ok {
 		t.Fatal("detached context lost deadline")
 	}
+	parent, cancelParent := context.WithCancel(context.Background())
+	detached, cancelDetached := detachedContext(parent)
+	defer cancelDetached()
+	cancelParent()
+	if err := detached.Err(); err != nil {
+		t.Fatalf("detached context inherited parent cancellation: %v", err)
+	}
+}
+
+func TestRefreshEligibilityAndTTLJitter(t *testing.T) {
 	if jitterTTL(0) != 0 || jitterTTL(-time.Second) != -time.Second {
 		t.Fatal("non-positive TTL was changed")
 	}
@@ -198,79 +346,109 @@ func TestRefreshLifecycleAndXFetch(t *testing.T) {
 	if (entry[int]{ExpireAt: time.Now().Add(time.Hour).UnixMilli()}).shouldRefresh() {
 		t.Fatal("fresh value unexpectedly refreshes")
 	}
-	for range cap(refreshSlots) {
-		refreshSlots <- struct{}{}
-	}
-	if refreshAsync(new(singleflight.Group), "full", func() (int, error) { return 0, nil }) {
-		t.Fatal("refresh exceeded concurrency limit")
-	}
-	for range cap(refreshSlots) {
-		<-refreshSlots
-	}
-	done := make(chan struct{})
-	if !refreshAsync(new(singleflight.Group), "free", func() (int, error) { close(done); return 0, nil }) {
-		t.Fatal("refresh rejected free slot")
-	}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("refresh did not run")
-	}
-	deadline := time.Now().Add(time.Second)
-	for len(refreshSlots) > 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if len(refreshSlots) != 0 {
-		t.Fatal("refresh slot was not released")
+	if !(entry[int]{ExpireAt: time.Now().Add(time.Second).UnixMilli(), DeltaMs: 1_000_000_000_000}).shouldRefresh() {
+		t.Fatal("value inside its measured refresh window should refresh")
 	}
 }
 
-func TestFetchRefreshReturnsStaleValueAndHonorsCapacity(t *testing.T) {
-	for _, full := range []bool{false, true} {
-		t.Run(fmt.Sprintf("capacity_full_%t", full), func(t *testing.T) {
-			l1 := newMemoryL1()
-			l1.versions["key"] = "v1"
-			l1.values["key"] = entry[int]{Value: 1, ExpireAt: time.Now().Add(time.Second).UnixMilli(), DeltaMs: 1_000_000_000_000}
-			c := newTestCache(t, l1, nil)
-			defer c.Close()
-			if full {
-				for range cap(refreshSlots) {
-					refreshSlots <- struct{}{}
-				}
-				t.Cleanup(func() {
-					for range cap(refreshSlots) {
-						<-refreshSlots
-					}
-				})
-			}
-			started := make(chan struct{})
-			got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) { close(started); return 2, nil })
-			if err != nil || got != 1 {
-				t.Fatalf("Fetch stale = %d, %v", got, err)
-			}
-			if full {
-				select {
-				case <-started:
-					t.Fatal("loader ran with full refresh slots")
-				default:
-				}
-				return
-			}
-			select {
-			case <-started:
-			case <-time.After(time.Second):
-				t.Fatal("background loader did not run")
-			}
-			deadline := time.Now().Add(time.Second)
-			for time.Now().Before(deadline) {
-				value, ok := l1.Get(context.Background(), "key")
-				if cached, valid := value.(entry[int]); ok && valid && cached.Value == 2 {
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
-			t.Fatal("background refresh did not replace stale value")
-		})
+func TestReserveRefreshSlotRejectsWorkAtCapacity(t *testing.T) {
+	for range cap(refreshSlots) {
+		refreshSlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for len(refreshSlots) > 0 {
+			<-refreshSlots
+		}
+	})
+	if reserveRefreshSlot() {
+		t.Fatal("refresh slot reservation succeeded at capacity")
+	}
+}
+
+func TestLaunchRefreshReleasesItsSlotBeforeCompletionCallback(t *testing.T) {
+	released := make(chan int, 1)
+	if !reserveRefreshSlot() {
+		t.Fatal("could not reserve a refresh slot")
+	}
+	launchRefresh(new(singleflight.Group), "observed", func() (any, error) { return nil, nil }, func() {
+		released <- len(refreshSlots)
+	})
+	select {
+	case slotsInUse := <-released:
+		if slotsInUse != 0 {
+			t.Fatalf("refresh slots in use at completion = %d, want 0", slotsInUse)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("refresh completion was not observed")
+	}
+}
+
+func TestFetchReturnsStaleValueWhileRefreshRuns(t *testing.T) {
+	l1 := &writeSignalL1{memoryL1: newMemoryL1(), writeObserved: make(chan any, 1)}
+	l1.versions["key"] = "v1"
+	l1.values["key"] = entry[int]{Value: 1, ExpireAt: time.Now().Add(time.Second).UnixMilli(), DeltaMs: 1_000_000_000_000}
+	c := newTestCache(t, l1, nil)
+	defer c.Shutdown(context.Background())
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	loader := func(context.Context) (int, error) {
+		close(started)
+		<-release
+		return 2, nil
+	}
+
+	got, err := Fetch[int](context.Background(), c, "key", time.Minute, loader)
+	if err != nil || got != 1 {
+		t.Fatalf("Fetch() = %d, %v; want stale value 1", got, err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("background loader did not start")
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case value := <-l1.writeObserved:
+		cached, ok := value.(entry[int])
+		if !ok || cached.Value != 2 {
+			t.Fatalf("refreshed L1 value = %#v, want entry containing 2", value)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("background refresh did not replace the stale value")
+	}
+}
+
+func TestFetchSkipsBackgroundRefreshWhenCapacityIsFull(t *testing.T) {
+	l1 := newMemoryL1()
+	l1.versions["key"] = "v1"
+	l1.values["key"] = entry[int]{Value: 1, ExpireAt: time.Now().Add(time.Second).UnixMilli(), DeltaMs: 1_000_000_000_000}
+	c := newTestCache(t, l1, nil)
+	defer c.Shutdown(context.Background())
+	for range cap(refreshSlots) {
+		refreshSlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for range cap(refreshSlots) {
+			<-refreshSlots
+		}
+	})
+
+	loaderStarted := make(chan struct{}, 1)
+	got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) {
+		loaderStarted <- struct{}{}
+		return 2, nil
+	})
+	if err != nil || got != 1 {
+		t.Fatalf("Fetch() = %d, %v; want stale value 1", got, err)
+	}
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	select {
+	case <-loaderStarted:
+		t.Fatal("background loader ran while every refresh slot was occupied")
+	default:
 	}
 }
 
@@ -284,7 +462,7 @@ func TestFetchOptionsControlSharedTierAndBackgroundRefresh(t *testing.T) {
 		l2.versions["key"] = "v1"
 		l2.values["key"] = oldValue
 		c := newTestCache(t, l1, l2)
-		defer c.Close()
+		defer c.Shutdown(context.Background())
 
 		loads := 0
 		got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) {
@@ -307,7 +485,7 @@ func TestFetchOptionsControlSharedTierAndBackgroundRefresh(t *testing.T) {
 		l1.versions["key"] = "v1"
 		l1.values["key"] = entry[int]{Value: 1, ExpireAt: time.Now().Add(time.Second).UnixMilli(), DeltaMs: 1_000_000_000_000}
 		c := newTestCache(t, l1, nil)
-		defer c.Close()
+		defer c.Shutdown(context.Background())
 
 		loads := 0
 		got, err := Fetch[int](context.Background(), c, "key", time.Minute, func(context.Context) (int, error) {
@@ -326,7 +504,7 @@ func TestFetchOptionsControlSharedTierAndBackgroundRefresh(t *testing.T) {
 func TestLoadDoesNotCacheAfterContextCancellation(t *testing.T) {
 	l1 := newMemoryL1()
 	c := newTestCache(t, l1, nil)
-	defer c.Close()
+	defer c.Shutdown(context.Background())
 	ctx, cancel := context.WithCancel(context.Background())
 	f := fetcher[int]{cache: c, key: "key", ttl: time.Minute, loader: func(context.Context) (int, error) { cancel(); return 9, nil }}
 	if _, err := f.load(ctx); !errors.Is(err, context.Canceled) {
@@ -348,7 +526,7 @@ func TestFetchTraceShowsL1MissAndHit(t *testing.T) {
 	})
 
 	cache := newTestCache(t, newMemoryL1(), nil)
-	defer cache.Close()
+	defer cache.Shutdown(context.Background())
 	loads := 0
 	loader := func(context.Context) (int, error) {
 		loads++
@@ -425,7 +603,7 @@ func TestFetchTraceShowsL2Promotion(t *testing.T) {
 	l2.versions["example-key"] = "v1"
 	l2.values["example-key"] = encoded
 	cache := newTestCache(t, l1, l2)
-	defer cache.Close()
+	defer cache.Shutdown(context.Background())
 	if value, err := Fetch[int](context.Background(), cache, "example-key", time.Minute, func(context.Context) (int, error) {
 		t.Fatal("loader ran for an L2 hit")
 		return 0, nil

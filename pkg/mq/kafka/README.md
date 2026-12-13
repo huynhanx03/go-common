@@ -31,7 +31,7 @@ own runtime, with workers bounded by `GOMAXPROCS`, and close it on exit.
 
 ## Consumer outcomes
 
-`pkg/mq/consumer` defines the handler contract shared with Forge:
+`pkg/mq/consumer` defines the handler contract shared with JetStream:
 
 - `Success`: acknowledge the message.
 - `Retry`: leave it unmarked and end the current claim so Kafka can deliver it

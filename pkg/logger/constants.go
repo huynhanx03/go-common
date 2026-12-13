@@ -1,6 +1,10 @@
 package logger
 
-import "time"
+import (
+	"time"
+
+	"github.com/huynhanx03/go-common/pkg/settings"
+)
 
 const (
 	fieldTimestamp        = "timestamp"
@@ -22,11 +26,9 @@ const (
 	fieldCodeFunction     = "code_function"
 	fieldStacktrace       = "stacktrace"
 	fieldDurationMS       = "duration_ms"
-	fieldMetadata         = "metadata"
 	fieldOTelContext      = "context"
 	responseUnavailable   = "logger unavailable"
 
-	defaultOutput              = "stdout"
 	defaultOTLPQueueSize       = 1024
 	defaultOTLPBatchSize       = 256
 	defaultOTLPExportInterval  = time.Second
@@ -56,4 +58,11 @@ const (
 	maxFieldValueBytes       = 1024
 
 	RequestIDHeader = "X-Request-ID"
+)
+
+type Output = settings.LoggerOutput
+
+const (
+	OutputStdout = settings.LoggerOutputStdout
+	OutputOTLP   = settings.LoggerOutputOTLP
 )

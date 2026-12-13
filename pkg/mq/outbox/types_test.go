@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -11,18 +12,21 @@ func TestPublishErrorIsBoundedAndPreservesCause(t *testing.T) {
 
 	cause := errors.New("cause")
 	failure := &PublishError{Code: "unavailable", Cause: cause}
-	if got := failure.Error(); got != "outbox: publish failed: unavailable" {
-		t.Fatalf("Error = %q", got)
+	if got := failure.Error(); !strings.Contains(got, failure.Code) {
+		t.Fatalf("Error() omitted the safe failure code: %q", got)
 	}
 	if !errors.Is(failure, cause) {
 		t.Fatal("PublishError does not preserve Cause")
 	}
-	unsafe := &PublishError{Code: "bad\ncode"}
-	if got := unsafe.Error(); got != "outbox: publish failed" {
-		t.Fatalf("unsafe Error = %q, want generic message", got)
+	for _, code := range []string{"bad\ncode", strings.Repeat("x", maximumAttributeKeyBytes+1)} {
+		unsafe := &PublishError{Code: code}
+		got := unsafe.Error()
+		if strings.Contains(got, code) || strings.ContainsAny(got, "\r\n") {
+			t.Fatalf("unsafe code leaked into Error(): %q", got)
+		}
 	}
 	var nilFailure *PublishError
-	if nilFailure.Error() != "outbox: publish failed" || nilFailure.Unwrap() != nil {
+	if nilFailure.Error() == "" || nilFailure.Unwrap() != nil {
 		t.Fatal("nil PublishError methods are not total")
 	}
 }

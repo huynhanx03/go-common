@@ -15,6 +15,7 @@ import (
 	"github.com/huynhanx03/go-common/pkg/common/cache/ristretto"
 	"github.com/huynhanx03/go-common/pkg/i18n"
 	"github.com/huynhanx03/go-common/pkg/logger"
+	"github.com/huynhanx03/go-common/pkg/settings"
 )
 
 func TestTranslationAPIListsWritesDeletesAndScopesEachDomain(t *testing.T) {
@@ -109,7 +110,7 @@ func perform(router http.Handler, method, path, body string) *httptest.ResponseR
 
 func newAPITestCache(t *testing.T) *cache.Cache {
 	t.Helper()
-	log, err := logger.NewLogger(logger.LoggerConfig{Level: "error"})
+	log, err := logger.NewLogger(settings.Logger{Level: "error"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,7 @@ func newAPITestCache(t *testing.T) *cache.Cache {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shared.Close)
+	t.Cleanup(func() { _ = shared.Shutdown(context.Background()) })
 	return shared
 }
 

@@ -26,7 +26,7 @@ func newBenchmarkCache(b *testing.B) *Cache[string, string] {
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(c.Close)
+	b.Cleanup(func() { _ = c.Shutdown(context.Background()) })
 	return c
 }
 
@@ -44,7 +44,7 @@ func newRawBenchmarkCache(b *testing.B) *ristretto.Cache[string, any] {
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(c.Close)
+	b.Cleanup(func() { _ = c.Shutdown(context.Background()) })
 	return c
 }
 

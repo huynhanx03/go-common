@@ -3,6 +3,8 @@ package stripe
 import (
 	"context"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/common/apperr"
 	"github.com/huynhanx03/go-common/pkg/payment"
 	stripesdk "github.com/stripe/stripe-go/v87"
@@ -113,19 +115,19 @@ func priceToNeutral(src *stripesdk.Price) payment.Price {
 
 // priceCurrencyOptionsToNeutral turns Stripe's per-currency pricing into a
 // currency -> Money map, which is how one price carries region-specific amounts.
-func priceCurrencyOptionsToNeutral(src map[string]*stripesdk.PriceCurrencyOptions) map[string]payment.Money {
+func priceCurrencyOptionsToNeutral(src map[string]*stripesdk.PriceCurrencyOptions) map[string]money.Money {
 	if len(src) == 0 {
 		return nil
 	}
 
-	out := make(map[string]payment.Money, len(src))
+	out := make(map[string]money.Money, len(src))
 
 	for currency, opt := range src {
 		if opt == nil {
 			continue
 		}
 
-		out[currency] = payment.NewMoney(opt.UnitAmount, currency)
+		out[currency] = money.New(opt.UnitAmount, currency)
 	}
 
 	return out

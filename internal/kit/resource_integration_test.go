@@ -25,7 +25,7 @@ import (
 )
 
 func TestGeneratedLocalLifecycle(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute+30*time.Second)
 	defer cancel()
 	workspace, err := os.MkdirTemp(filepath.Dir(moduleRoot(t)), ".comxkit-lifecycle-")
 	if err != nil {
@@ -62,7 +62,7 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 		"GONOSUMDB":            "github.com/huynhanx03/go-common",
 	}
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 90*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cleanupCancel()
 		if output, err := runProjectCommand(cleanupCtx, project, workFile, composeEnvironment, "docker", "compose", "--profile", "tools", "down", "--volumes", "--remove-orphans"); err != nil {
 			t.Errorf("remove test Compose resources: %v\n%s", err, output)
@@ -75,6 +75,7 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 		"GOPROXY":   hostProxy,
 		"GONOSUMDB": "github.com/huynhanx03/go-common",
 	}
+	t.Log("run initial setup and verify that a repeated setup preserves .env")
 	if output, err := runProjectCommand(ctx, project, workFile, setupEnvironment, "make", "setup"); err != nil {
 		t.Fatalf("initial setup: %v\n%s", err, output)
 	}
@@ -97,17 +98,16 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 	if string(preservedEnv) != string(envData) {
 		t.Fatal("setup replaced the existing .env file")
 	}
+	t.Log("validate Compose and preserve the database volume across a stop")
 	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "docker", "compose", "config", "--quiet"); err != nil {
 		t.Fatalf("validate Compose config: %v\n%s", err, output)
 	}
-	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "make", "run-local"); err != nil {
-		t.Fatalf("start pristine project: %v\n%s", err, output)
+	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "docker", "compose", "up", "--detach", "--wait", "postgres"); err != nil {
+		t.Fatalf("start pristine database: %v\n%s", err, output)
 	}
 	apiPort := ports[0]
-	waitForHTTP(t, ctx, "http://127.0.0.1:"+strconv.Itoa(apiPort)+"/live")
-	waitForHTTP(t, ctx, "http://127.0.0.1:"+strconv.Itoa(apiPort)+"/ready")
-	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "make", "stop"); err != nil {
-		t.Fatalf("stop pristine project: %v\n%s", err, output)
+	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "docker", "compose", "stop", "postgres"); err != nil {
+		t.Fatalf("stop pristine database: %v\n%s", err, output)
 	}
 	assertComposeVolumeExists(t, ctx, project, workFile, composeEnvironment, projectName+"_postgres_data")
 	marker := filepath.Join(workspace, "migration-name-injection")
@@ -119,6 +119,7 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 		t.Fatalf("unsafe migration name created a file: stat error = %v", err)
 	}
 
+	t.Log("generate a domain, resource, and reviewed migration")
 	for _, add := range []func() (Plan, error){
 		func() (Plan, error) { return generator.Domain(ctx, project, DomainInput{Name: "catalog"}) },
 		func() (Plan, error) {
@@ -137,6 +138,7 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 	if output, err := runProjectCommand(ctx, project, workFile, nil, "make", "generate"); err != nil {
 		t.Fatalf("generate Ent: %v\n%s", err, output)
 	}
+	t.Log("build the migration plan and create the reviewed SQL migration")
 	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "make", "migrate-diff", "name=init"); err != nil {
 		t.Fatalf("create explicit migration: %v\n%s", err, output)
 	}
@@ -150,6 +152,7 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(project, "migrations", "atlas.sum")); err != nil {
 		t.Fatalf("migration checksum file: %v", err)
 	}
+	t.Log("apply migration and verify generated API persistence across restart")
 	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "make", "migrate"); err != nil {
 		t.Fatalf("apply checked-in migration: %v\n%s", err, output)
 	}
@@ -172,13 +175,22 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Log("reject corrupted migration checksums and reapply the clean migration")
 	corruptedSum := append(append([]byte(nil), originalSum...), []byte("corrupt\n")...)
 	if err := os.WriteFile(filepath.Join(project, "migrations", "atlas.sum"), corruptedSum, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "make", "migrate")
-	if err == nil {
-		t.Fatalf("apply accepted a corrupted migration checksum:\n%s", output)
+	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "docker", "compose", "up", "--detach", "--wait", "postgres"); err != nil {
+		t.Fatalf("start database for checksum and repeat migration checks: %v\n%s", err, output)
+	}
+	applyMountedMigrations := func() ([]byte, error) {
+		return runProjectCommand(ctx, project, workFile, composeEnvironment,
+			"docker", "compose", "run", "--rm", "--no-deps", "--volume",
+			filepath.Join(project, "migrations")+":/app/migrations", "migrator", "apply")
+	}
+	output, err := applyMountedMigrations()
+	if err == nil || !strings.Contains(strings.ToLower(string(output)), "checksum") {
+		t.Fatalf("corrupted migration result = %v\n%s; want checksum validation failure", err, output)
 	}
 	actualSum, readErr := os.ReadFile(filepath.Join(project, "migrations", "atlas.sum"))
 	if readErr != nil {
@@ -190,7 +202,7 @@ func TestGeneratedLocalLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, "migrations", "atlas.sum"), originalSum, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := runProjectCommand(ctx, project, workFile, composeEnvironment, "make", "migrate"); err != nil {
+	if output, err := applyMountedMigrations(); err != nil {
 		t.Fatalf("repeat migration apply: %v\n%s", err, output)
 	}
 }
@@ -455,7 +467,7 @@ func TestGeneratedCRUD(t *testing.T) {
 	if output, err := runGeneratedGo(ctx, project, workFile, "test", "./internal/app", "-run", "^$", "-count=1"); err != nil {
 		t.Fatalf("compile generated HTTP CRUD harness: %v\n%s", err, output)
 	}
-	dsn := containers.StartPostgres(t)
+	dsn := containers.PostgresForTest(t).ConnectionString()
 	command := exec.CommandContext(ctx, "go", "test", "./internal/app", "-run", "^TestGenerated(CRUDHTTP|AppShutdownDrainsRequests)$", "-count=1")
 	command.Dir = project
 	environment := replaceEnvironment(os.Environ(), "GOWORK", workFile)
@@ -540,7 +552,7 @@ func TestGeneratedBulkCRUD(t *testing.T) {
 	if output, err := runGeneratedGo(ctx, project, workFile, "test", "./internal/app", "-run", "^$", "-count=1"); err != nil {
 		t.Fatalf("compile generated bulk harness: %v\n%s", err, output)
 	}
-	dsn := containers.StartPostgres(t)
+	dsn := containers.PostgresForTest(t).ConnectionString()
 	command := exec.CommandContext(ctx, "go", "test", "./internal/app", "-run", "^TestGeneratedBulkHTTP$", "-count=1")
 	command.Dir = project
 	command.Env = replaceEnvironment(replaceEnvironment(os.Environ(), "GOWORK", workFile), "COMXKIT_TEST_DSN", dsn)

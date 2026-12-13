@@ -160,20 +160,20 @@ func TestVersionOperationsHonorCanceledContext(t *testing.T) {
 	}
 }
 
-func TestVersionOperationsFailAfterClose(t *testing.T) {
+func TestVersionOperationsFailAfterShutdown(t *testing.T) {
 	c := newTestCache(t)
-	c.Close()
+	c.Shutdown(context.Background())
 	if _, err := c.SnapshotVersion(context.Background(), "key"); err == nil {
-		t.Fatal("SnapshotVersion succeeded after Close")
+		t.Fatal("SnapshotVersion succeeded after shutdown")
 	}
 	if err := c.SetWithVersion(context.Background(), "key", "key", 1, time.Minute, "token"); err == nil {
-		t.Fatal("SetWithVersion succeeded after Close")
+		t.Fatal("SetWithVersion succeeded after shutdown")
 	}
 	if err := c.DeleteValueWithVersion(context.Background(), "key", "key", "token"); err == nil {
-		t.Fatal("DeleteValueWithVersion succeeded after Close")
+		t.Fatal("DeleteValueWithVersion succeeded after shutdown")
 	}
 	if err := c.Revoke(context.Background(), "key"); err == nil {
-		t.Fatal("Revoke succeeded after Close")
+		t.Fatal("Revoke succeeded after shutdown")
 	}
 }
 
@@ -223,9 +223,9 @@ func TestRevokeManyHandlesEmptyInvalidCanceledAndClosedRequests(t *testing.T) {
 	if err := c.RevokeMany(canceled, "key"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("RevokeMany(canceled) = %v", err)
 	}
-	c.Close()
+	c.Shutdown(context.Background())
 	if err := c.RevokeMany(ctx, "key"); err == nil {
-		t.Fatal("RevokeMany succeeded after Close")
+		t.Fatal("RevokeMany succeeded after shutdown")
 	}
 }
 
@@ -242,7 +242,7 @@ func TestVersionOperationsRequireStringKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() { _ = c.Shutdown(context.Background()) })
 	ctx := context.Background()
 
 	if _, err := c.SnapshotVersion(ctx, "key"); !errors.Is(err, cache.ErrInvalidConfig) {

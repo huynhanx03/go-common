@@ -75,7 +75,7 @@ func BenchmarkWrite(b *testing.B) {
 
 		// ElasticBuffer (hybrid)
 		b.Run("ElasticBuffer/"+size.name, func(b *testing.B) {
-			buf, _ := NewElastic(len(size.data) * 2)
+			buf := mustNewElastic(b, len(size.data)*2)
 			b.ResetTimer()
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
@@ -130,7 +130,7 @@ func BenchmarkRead(b *testing.B) {
 
 	// ElasticBuffer
 	b.Run("ElasticBuffer/1KB", func(b *testing.B) {
-		buf, _ := NewElastic(2048)
+		buf := mustNewElastic(b, 2048)
 		b.ResetTimer()
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
@@ -185,7 +185,7 @@ func BenchmarkWriteThenRead(b *testing.B) {
 
 	// ElasticBuffer - full cycle
 	b.Run("ElasticBuffer", func(b *testing.B) {
-		buf, _ := NewElastic(len(data) * 2)
+		buf := mustNewElastic(b, len(data)*2)
 		b.ResetTimer()
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
@@ -292,7 +292,7 @@ func BenchmarkReset(b *testing.B) {
 
 	// ElasticBuffer reset
 	b.Run("ElasticBuffer", func(b *testing.B) {
-		buf, _ := NewElastic(2048)
+		buf := mustNewElastic(b, 2048)
 		buf.Write(mediumData)
 		b.ResetTimer()
 		b.ReportAllocs()
@@ -345,7 +345,7 @@ func BenchmarkPeek(b *testing.B) {
 
 	// ElasticBuffer peek
 	b.Run("ElasticBuffer", func(b *testing.B) {
-		buf, _ := NewElastic(2048)
+		buf := mustNewElastic(b, 2048)
 		buf.Write(mediumData)
 		b.ResetTimer()
 		b.ReportAllocs()

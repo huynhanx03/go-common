@@ -14,4 +14,5 @@ var (
 	ErrInvalidOutcome = errors.New("invalid consumer outcome")
 	// ErrDeadLetterHandlerRequired marks a terminal result without a durable sink.
 	ErrDeadLetterHandlerRequired = errors.New("dead-letter handler is required")
+	ErrInvalidRetryDelay         = errors.New("retry delay must be positive")
 )

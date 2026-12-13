@@ -9,7 +9,7 @@ import (
 type Client interface {
 	IsEnabled(context.Context, string, EvaluationContext, bool) (bool, error)
 	GetVariant(context.Context, string, EvaluationContext) (VariantResult, error)
-	Close(context.Context) error
+	Shutdown(context.Context) error
 }
 
 // Source loads one complete consistent snapshot. Implementations must honor ctx.

@@ -1,6 +1,10 @@
 package payment
 
-import "time"
+import (
+	"time"
+
+	"github.com/huynhanx03/go-common/pkg/money"
+)
 
 // InvoiceStatus is the neutral invoice lifecycle state.
 type InvoiceStatus string
@@ -29,7 +33,7 @@ const (
 )
 
 // Invoice is the neutral projection of a provider invoice. All monetary fields
-// are currency-aware Money values.
+// are currency-aware money.Money values.
 type Invoice struct {
 	Ref                string
 	CustomerRef        string
@@ -38,11 +42,11 @@ type Invoice struct {
 	PaymentIntentRef   string
 	Status             InvoiceStatus
 	BillingReason      InvoiceBillingReason
-	AmountDue          Money
-	AmountPaid         Money
-	Subtotal           Money
-	Total              Money
-	TotalExcludingTax  Money
+	AmountDue          money.Money
+	AmountPaid         money.Money
+	Subtotal           money.Money
+	Total              money.Money
+	TotalExcludingTax  money.Money
 	Created            *time.Time
 	PeriodEnd          *time.Time
 	PaidAt             *time.Time
@@ -53,7 +57,7 @@ type Invoice struct {
 	// from the customer's location. Tax is the total tax charged, and
 	// TaxBreakdown splits it by jurisdiction.
 	AutomaticTax bool
-	Tax          Money
+	Tax          money.Money
 	TaxBreakdown []TaxAmount
 
 	SubscriptionMetadata map[string]string
@@ -65,7 +69,7 @@ type Invoice struct {
 // InvoiceLine is one line of an invoice.
 type InvoiceLine struct {
 	Description string
-	Amount      Money
+	Amount      money.Money
 	PriceRef    string
 
 	Proration   bool

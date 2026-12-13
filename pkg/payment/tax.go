@@ -1,5 +1,7 @@
 package payment
 
+import "github.com/huynhanx03/go-common/pkg/money"
+
 // TaxBehavior says whether a price already includes tax or has it added on top.
 type TaxBehavior string
 
@@ -14,8 +16,8 @@ const (
 // whether the tax was already part of the price. TaxRateRef is the provider's
 // tax-rate identifier, when the provider attributes the tax to a defined rate.
 type TaxAmount struct {
-	Amount        Money
-	TaxableAmount Money
+	Amount        money.Money
+	TaxableAmount money.Money
 	Inclusive     bool
 	TaxRateRef    string
 }

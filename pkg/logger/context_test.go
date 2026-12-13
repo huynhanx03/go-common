@@ -43,11 +43,10 @@ func TestLoggerAddsRequestTraceAndContextFields(t *testing.T) {
 }
 
 func TestWithFieldsFiltersAndBoundsAmbientFields(t *testing.T) {
-	ctx := WithFields(nil,
+	ctx := WithFields(context.Background(),
 		String("valid", "first"),
 		String("VALID", "duplicate"),
 		String(fieldRequestID, "spoofed"),
-		String("password", "secret"),
 		String("invalid:key", "value"),
 		String("line_break", "one\ntwo"),
 		String("invalid_utf8", string([]byte{0xff})),
@@ -65,7 +64,7 @@ func TestWithFieldsFiltersAndBoundsAmbientFields(t *testing.T) {
 	if _, exists := fields["VALID"]; exists {
 		t.Fatal("case-insensitive duplicate field was accepted")
 	}
-	for _, key := range []string{fieldRequestID, "password", "invalid:key", "line_break", "invalid_utf8", "oversized_value"} {
+	for _, key := range []string{fieldRequestID, "invalid:key", "line_break", "invalid_utf8", "oversized_value"} {
 		if _, exists := fields[key]; exists {
 			t.Errorf("invalid field %q was accepted", key)
 		}
@@ -80,48 +79,24 @@ func TestWithFieldsFiltersAndBoundsAmbientFields(t *testing.T) {
 	}
 }
 
-func TestWithFieldsInheritAndNilContexts(t *testing.T) {
-	destination := WithFields(nil, String("destination", "kept"))
+func TestWithFieldsInheritContext(t *testing.T) {
+	destination := WithFields(context.Background(), String("destination", "kept"))
 	logFields := func(ctx context.Context) map[string]interface{} {
 		core, observed := observer.New(zapcore.DebugLevel)
 		Wrap(zap.New(core)).Info(ctx, "context")
 		return observed.All()[0].ContextMap()
 	}
-	for _, source := range []context.Context{nil, context.Background()} {
-		if fields := logFields(InheritContext(destination, source)); fields["destination"] != "kept" {
-			t.Errorf("inheriting empty source lost destination fields: %#v", fields)
-		}
+	if fields := logFields(InheritContext(destination, context.Background())); fields["destination"] != "kept" {
+		t.Errorf("inheriting empty source lost destination fields: %#v", fields)
 	}
-	if fields := logFields(WithFields(context.Background(), String("password", "blocked"))); len(fields) != 0 {
-		t.Fatalf("rejected fields reached the logger: %#v", fields)
+	if fields := logFields(WithFields(context.Background(), String("password", "provided"))); fields["password"] != "provided" {
+		t.Fatalf("valid field key was dropped: %#v", fields)
 	}
 	source := WithFields(context.Background(), String("operation_id", "copied"))
 	inherited := InheritContext(destination, source)
 	fields := logFields(inherited)
 	if fields["destination"] != "kept" || fields["operation_id"] != "copied" {
 		t.Fatalf("inherited fields = %#v", fields)
-	}
-}
-
-func TestSensitiveFieldRules(t *testing.T) {
-	cases := map[string]bool{
-		"access_token": true, "api_key": true, "token": true,
-		"refresh_token_id": false, "credential_id": false,
-		"oauth.token.value": true, "request_body": true, "response.body": true,
-		"raw_body": true, "authorization_header": true,
-		"nested.password.value": true, "nested.credential.value": true,
-		"nested.authorization.header": true, "nested.authorization.value": false,
-		"nested.request.body": true, "nested.response.body": true,
-		"nested.raw.body": true, "nested.source": true,
-		"source": true, "source.id": false, "source.kind": false,
-		"source.type": false, "source.checksum": false, "source.version": false,
-		"source.payload": true, "private_key": true, "api.key": true,
-		"ordinary_field": false,
-	}
-	for key, want := range cases {
-		if got := isSensitiveFieldKey(key); got != want {
-			t.Errorf("isSensitiveFieldKey(%q) = %t, want %t", key, got, want)
-		}
 	}
 }
 
@@ -134,7 +109,7 @@ func TestContextFieldValidation(t *testing.T) {
 		{"empty key", Field{Value: "v"}, false},
 		{"long key", Field{Key: strings.Repeat("k", maxFieldKeyBytes+1), Value: "v"}, false},
 		{"reserved case insensitive", Field{Key: "REQUEST_ID", Value: "v"}, false},
-		{"sensitive", Field{Key: "secret", Value: "v"}, false},
+		{"secret-named key", Field{Key: "secret", Value: "v"}, true},
 		{"invalid key rune", Field{Key: "bad:key", Value: "v"}, false},
 		{"empty value", Field{Key: "valid.empty", Value: ""}, true},
 		{"invalid value utf8", Field{Key: "valid", Value: string([]byte{0xff})}, false},

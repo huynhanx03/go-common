@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 )
 
 var (
@@ -76,22 +78,6 @@ type DebugWindow struct {
 type debugCompletion struct {
 	fingerprint [sha256.Size]byte
 	lease       DebugLease
-}
-
-// Name implements the shared lifecycle component shape without importing the
-// lifecycle package.
-func (*DebugWindow) Name() string { return "debug-window" }
-
-// Run owns the automatic-revert timer until its parent lifecycle is canceled.
-func (window *DebugWindow) Run(ctx context.Context) error {
-	if window == nil || ctx == nil {
-		return ErrInvalidDebugWindow
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	<-ctx.Done()
-	return window.restoreAndClose()
 }
 
 // NewDebugWindow constructs a controller. baseline is applied on expiry and
@@ -380,14 +366,9 @@ func validDebugToken(value string, maximum int) bool {
 		return false
 	}
 	for index := 0; index < len(value); index++ {
-		char := value[index]
-		if (char >= 'a' && char <= 'z') ||
-			(char >= 'A' && char <= 'Z') ||
-			(char >= '0' && char <= '9') ||
-			char == '.' || char == '_' || char == '-' || char == ':' {
-			continue
+		if !commonbytes.IsASCIIIdentifierByte(value[index]) {
+			return false
 		}
-		return false
 	}
 	return true
 }

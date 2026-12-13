@@ -72,7 +72,7 @@ func TestClientBootstrapAndLocalEvaluation(t *testing.T) {
 	if source.calls() != 1 {
 		t.Fatalf("evaluation loaded source %d times", source.calls())
 	}
-	if err := client.Close(ctx); err != nil {
+	if err := client.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if network.Load() != 0 {
@@ -155,7 +155,7 @@ func TestClientCanceledBootstrap(t *testing.T) {
 			return toggle.Snapshot{}, ctx.Err()
 		}))
 		if c != nil {
-			_ = c.Close(context.Background())
+			_ = c.Shutdown(context.Background())
 		}
 		done <- err
 	}()
@@ -175,7 +175,7 @@ func TestClientCanceledBootstrap(t *testing.T) {
 	}
 }
 
-func TestClientCloseDeadlineCanBeRetried(t *testing.T) {
+func TestClientShutdownDeadlineCanBeRetried(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
@@ -196,25 +196,25 @@ func TestClientCloseDeadlineCanBeRetried(t *testing.T) {
 	}
 
 	short, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	err := client.Close(short)
+	err := client.Shutdown(short)
 	cancel()
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Close(short deadline) error = %v, want deadline exceeded", err)
+		t.Fatalf("Shutdown(short deadline) error = %v, want deadline exceeded", err)
 	}
 	releaseOnce()
 	long, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := client.Close(long); err != nil {
-		t.Fatalf("Close(retry) error = %v", err)
+	if err := client.Shutdown(long); err != nil {
+		t.Fatalf("Shutdown(retry) error = %v", err)
 	}
 }
 
-func TestClientCloseRejectsNilContextWithoutClosingClient(t *testing.T) {
+func TestClientShutdownRejectsNilContextWithoutStoppingClient(t *testing.T) {
 	client := newClient(t, &controlledSource{snapshot: initialSnapshot()}, testScope, time.Hour)
-	if err := client.Close(nil); !errors.Is(err, toggle.ErrInvalidContext) {
-		t.Fatalf("Close(nil) error = %v", err)
+	if err := client.Shutdown(nil); !errors.Is(err, toggle.ErrInvalidContext) {
+		t.Fatalf("Shutdown(nil) error = %v", err)
 	}
 	if enabled, err := client.IsEnabled(context.Background(), "checkout", toggle.EvaluationContext{UserID: "u1"}, false); err != nil || !enabled {
-		t.Fatalf("client was closed by invalid Close call: enabled=%v err=%v", enabled, err)
+		t.Fatalf("client was stopped by invalid Shutdown call: enabled=%v err=%v", enabled, err)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/payment"
 )
 
@@ -105,7 +107,7 @@ func TestListPricesMapsRegionalPricing(t *testing.T) {
 	}
 
 	price := prices[0]
-	if price.UnitAmount != payment.NewMoney(1000, "usd") {
+	if price.UnitAmount != money.New(1000, "usd") {
 		t.Fatalf("UnitAmount = %v", price.UnitAmount)
 	}
 
@@ -115,7 +117,7 @@ func TestListPricesMapsRegionalPricing(t *testing.T) {
 
 	// Regional pricing: the VND amount resolves through AmountFor.
 	vnd, ok := price.AmountFor("vnd")
-	if !ok || vnd != payment.NewMoney(250000, "vnd") {
+	if !ok || vnd != money.New(250000, "vnd") {
 		t.Fatalf("AmountFor(vnd) = %v, %t", vnd, ok)
 	}
 

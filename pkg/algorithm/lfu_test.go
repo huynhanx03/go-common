@@ -11,24 +11,22 @@ func TestSelectLFUVictim(t *testing.T) {
 		pool       []LFUEntry
 		sampleSize int
 		wantFound  bool
-		wantKey    uint64 // only checked when deterministic (sampleSize >= len)
-		checkKey   bool
+		wantKey    uint64
 	}{
 		{
-			name:      "empty_pool",
+			name:      "empty pool",
 			pool:      nil,
 			wantFound: false,
 		},
 		{
-			name:       "single_entry",
+			name:       "one entry",
 			pool:       []LFUEntry{{Key: 1, Counter: 10}},
 			sampleSize: 5,
 			wantFound:  true,
 			wantKey:    1,
-			checkKey:   true,
 		},
 		{
-			name: "finds_least_frequent",
+			name: "chooses the least frequent when sampling the whole pool",
 			pool: []LFUEntry{
 				{Key: 1, Counter: 50},
 				{Key: 2, Counter: 5}, // lowest
@@ -39,34 +37,20 @@ func TestSelectLFUVictim(t *testing.T) {
 			sampleSize: 10, // covers entire pool
 			wantFound:  true,
 			wantKey:    2,
-			checkKey:   true,
 		},
 		{
-			name:       "default_sample_zero",
+			name:       "zero uses the default sample size",
 			pool:       []LFUEntry{{Key: 1, Counter: 10}},
 			sampleSize: 0,
 			wantFound:  true,
 			wantKey:    1,
-			checkKey:   true,
 		},
 		{
-			name:       "default_sample_negative",
+			name:       "negative uses the default sample size",
 			pool:       []LFUEntry{{Key: 1, Counter: 10}},
 			sampleSize: -1,
 			wantFound:  true,
 			wantKey:    1,
-			checkKey:   true,
-		},
-		{
-			name: "all_same_counter",
-			pool: []LFUEntry{
-				{Key: 1, Counter: 5},
-				{Key: 2, Counter: 5},
-				{Key: 3, Counter: 5},
-			},
-			sampleSize: 10,
-			wantFound:  true,
-			// any key is valid, don't check specific key
 		},
 	}
 	for _, tt := range tests {
@@ -75,10 +59,26 @@ func TestSelectLFUVictim(t *testing.T) {
 			if found != tt.wantFound {
 				t.Fatalf("found = %v, want %v", found, tt.wantFound)
 			}
-			if tt.checkKey && victim.Key != tt.wantKey {
+			if found && victim.Key != tt.wantKey {
 				t.Fatalf("key = %d, want %d", victim.Key, tt.wantKey)
 			}
 		})
+	}
+}
+
+func TestSelectLFUVictimAllowsTiesAtTheLowestCounter(t *testing.T) {
+	pool := []LFUEntry{
+		{Key: 1, Counter: 5},
+		{Key: 2, Counter: 5},
+		{Key: 3, Counter: 9},
+	}
+
+	victim, found := SelectLFUVictim(pool, len(pool))
+	if !found {
+		t.Fatal("SelectLFUVictim() did not return a victim")
+	}
+	if victim.Counter != 5 || (victim.Key != 1 && victim.Key != 2) {
+		t.Fatalf("victim = %+v, want an entry tied at the lowest counter", victim)
 	}
 }
 

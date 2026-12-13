@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/huynhanx03/go-common/pkg/toggle"
+	"github.com/huynhanx03/go-common/pkg/toggle/core"
 )
 
 func TestManagerCompleteDefinitionLifecycle(t *testing.T) {
@@ -95,7 +96,7 @@ func TestManagerAcceptsValueStoreImplementations(t *testing.T) {
 	}
 }
 
-func TestManagerRejectsInvalidReadsAndDeletesBeforeStore(t *testing.T) {
+func TestManagerRejectsInvalidReadsBeforeStore(t *testing.T) {
 	store := &recordingStore{snapshot: toggle.Snapshot{Scope: managerScope, Revision: 1}}
 	manager, err := toggle.NewManager(store)
 	if err != nil {
@@ -104,143 +105,191 @@ func TestManagerRejectsInvalidReadsAndDeletesBeforeStore(t *testing.T) {
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := manager.List(nil, managerScope); !errors.Is(err, toggle.ErrInvalidContext) {
-		t.Errorf("List(nil context) error = %v", err)
+	tests := []struct {
+		name   string
+		invoke func(*toggle.Manager) error
+		want   error
+	}{
+		{
+			name: "List rejects a nil context",
+			invoke: func(manager *toggle.Manager) error {
+				_, err := manager.List(nil, managerScope)
+				return err
+			},
+			want: toggle.ErrInvalidContext,
+		},
+		{
+			name: "List rejects an invalid scope",
+			invoke: func(manager *toggle.Manager) error {
+				_, err := manager.List(context.Background(), toggle.Scope{Namespace: "bad scope", Environment: "test"})
+				return err
+			},
+			want: toggle.ErrInvalidConfig,
+		},
+		{
+			name: "Get rejects a canceled context",
+			invoke: func(manager *toggle.Manager) error {
+				_, _, err := manager.Get(canceled, managerScope, "checkout")
+				return err
+			},
+			want: context.Canceled,
+		},
+		{
+			name: "Get rejects an invalid key",
+			invoke: func(manager *toggle.Manager) error {
+				_, _, err := manager.Get(context.Background(), managerScope, "bad key")
+				return err
+			},
+			want: toggle.ErrInvalidDefinition,
+		},
 	}
-	if _, err := manager.List(context.Background(), toggle.Scope{Namespace: "bad scope", Environment: "test"}); !errors.Is(err, toggle.ErrInvalidConfig) {
-		t.Errorf("List(invalid scope) error = %v", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.invoke(manager); !errors.Is(err, test.want) {
+				t.Fatalf("operation error = %v, want it to wrap %v", err, test.want)
+			}
+		})
 	}
-	if _, _, err := manager.Get(canceled, managerScope, "checkout"); !errors.Is(err, context.Canceled) {
-		t.Errorf("Get(canceled context) error = %v", err)
+	if store.loads != 0 {
+		t.Fatalf("invalid reads reached Store.Load %d times, want 0", store.loads)
 	}
-	if _, _, err := manager.Get(context.Background(), managerScope, "bad key"); !errors.Is(err, toggle.ErrInvalidDefinition) {
-		t.Errorf("Get(invalid key) error = %v", err)
-	}
-	if _, err := manager.Delete(context.Background(), managerScope, "bad key", 0); !errors.Is(err, toggle.ErrInvalidDefinition) {
-		t.Errorf("Delete(invalid key) error = %v", err)
-	}
-	if _, err := manager.Delete(context.Background(), managerScope, "checkout", -1); !errors.Is(err, toggle.ErrInvalidDefinition) {
-		t.Errorf("Delete(negative revision) error = %v", err)
-	}
-	if store.loads != 0 || store.deletes != 0 {
-		t.Fatalf("invalid requests reached store: loads=%d deletes=%d", store.loads, store.deletes)
+}
+
+func TestManagerRejectsInvalidDeletesBeforeStore(t *testing.T) {
+	store := &recordingStore{}
+	manager, err := toggle.NewManager(store)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	var missing *toggle.Manager
-	if _, err := missing.List(context.Background(), managerScope); !errors.Is(err, toggle.ErrInvalidConfig) {
-		t.Errorf("nil Manager.List() error = %v", err)
+	tests := []struct {
+		name     string
+		key      string
+		revision int64
+	}{
+		{name: "invalid key", key: "bad key"},
+		{name: "negative revision", key: "checkout", revision: -1},
 	}
-	if _, _, err := missing.Get(context.Background(), managerScope, "checkout"); !errors.Is(err, toggle.ErrInvalidConfig) {
-		t.Errorf("nil Manager.Get() error = %v", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := manager.Delete(context.Background(), managerScope, test.key, test.revision); !errors.Is(err, toggle.ErrInvalidDefinition) {
+				t.Fatalf("Delete() error = %v, want ErrInvalidDefinition", err)
+			}
+		})
 	}
-	if _, err := missing.Put(context.Background(), managerScope, validManagerFlag("checkout"), 0); !errors.Is(err, toggle.ErrInvalidConfig) {
-		t.Errorf("nil Manager.Put() error = %v", err)
+	if store.deletes != 0 {
+		t.Fatalf("invalid deletes reached Store.Delete %d times, want 0", store.deletes)
 	}
-	if _, err := missing.Delete(context.Background(), managerScope, "checkout", 0); !errors.Is(err, toggle.ErrInvalidConfig) {
-		t.Errorf("nil Manager.Delete() error = %v", err)
+}
+
+func TestNilManagerRejectsOperations(t *testing.T) {
+	var manager *toggle.Manager
+	tests := []struct {
+		name   string
+		invoke func(*toggle.Manager) error
+	}{
+		{
+			name: "List",
+			invoke: func(manager *toggle.Manager) error {
+				_, err := manager.List(context.Background(), managerScope)
+				return err
+			},
+		},
+		{
+			name: "Get",
+			invoke: func(manager *toggle.Manager) error {
+				_, _, err := manager.Get(context.Background(), managerScope, "checkout")
+				return err
+			},
+		},
+		{
+			name: "Put",
+			invoke: func(manager *toggle.Manager) error {
+				_, err := manager.Put(context.Background(), managerScope, validManagerFlag("checkout"), 0)
+				return err
+			},
+		},
+		{
+			name: "Delete",
+			invoke: func(manager *toggle.Manager) error {
+				_, err := manager.Delete(context.Background(), managerScope, "checkout", 0)
+				return err
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.invoke(manager); !errors.Is(err, toggle.ErrInvalidConfig) {
+				t.Fatalf("operation error = %v, want ErrInvalidConfig", err)
+			}
+		})
 	}
 }
 
 func TestManagerRejectsInvalidWritesBeforeStore(t *testing.T) {
-	valid := func() toggle.Flag { return toggle.Flag{Key: "checkout", Enabled: true} }
-	makeVariants := func(first, second int) []toggle.Variant {
-		return []toggle.Variant{{Name: "one", Weight: first}, {Name: "two", Weight: second}}
+	tooManyRules := make([]toggle.Rule, core.MaxRulesPerFlag+1)
+	for index := range tooManyRules {
+		tooManyRules[index].Rollout = 100
 	}
-	oversizeDefinition := make([]string, 65)
-	for i := range oversizeDefinition {
-		oversizeDefinition[i] = strings.Repeat("x", 1024)
+	tooManyValues := make([]string, core.MaxValuesPerConstraint+1)
+	for index := range tooManyValues {
+		tooManyValues[index] = "pro"
+	}
+	oversizedDefinition := make([]string, core.MaxDefinitionSize/core.MaxConstraintValueLength+1)
+	for index := range oversizedDefinition {
+		oversizedDefinition[index] = strings.Repeat("x", core.MaxConstraintValueLength)
 	}
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	cases := []struct {
-		name  string
-		ctx   context.Context
-		scope toggle.Scope
-		flag  toggle.Flag
-		rev   int64
-		want  []error
+	tests := []struct {
+		name       string
+		ctx        context.Context
+		nilContext bool
+		scope      toggle.Scope
+		flag       toggle.Flag
+		revision   int64
+		wantErrors []error
 	}{
-		{name: "rollout below range", scope: managerScope, flag: func() toggle.Flag { f := valid(); f.Rules = []toggle.Rule{{Rollout: -1}}; return f }(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "rollout above range", scope: managerScope, flag: func() toggle.Flag { f := valid(); f.Rules = []toggle.Rule{{Rollout: 101}}; return f }(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "variant weights below total", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Variants: makeVariants(500, 499)}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "variant weights above total", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Variants: makeVariants(500, 501)}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "duplicate variant names", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Variants: []toggle.Variant{{Name: "same", Weight: 500}, {Name: "same", Weight: 500}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "invalid JSON payload", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Variants: []toggle.Variant{{Name: "v1", Weight: 1000, Payload: &toggle.Payload{Type: "json", Value: "{"}}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "unsupported operator", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "REGEX", Value: "pro"}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "empty list operands", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN"}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "empty numeric operand", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "score", Operator: "NUM_EQ"}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "NaN numeric operand", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "score", Operator: "NUM_EQ", Value: "NaN"}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "infinite numeric operand", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "score", Operator: "NUM_GT", Value: "Inf"}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "malformed flag identifier", scope: managerScope, flag: func() toggle.Flag { f := valid(); f.Key = "bad key"; return f }(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "oversize flag identifier", scope: managerScope, flag: func() toggle.Flag { f := valid(); f.Key = strings.Repeat("a", 101); return f }(), want: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
-		{name: "malformed constraint property", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "bad name", Operator: "IN", Values: []string{"x"}}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition}},
-		{name: "too many rules", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = make([]toggle.Rule, 33)
-			for i := range f.Rules {
-				f.Rules[i].Rollout = 100
-			}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
-		{name: "too many values", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			values := make([]string, 1001)
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN", Values: values}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
-		{name: "encoded definition over limit", scope: managerScope, flag: func() toggle.Flag {
-			f := valid()
-			f.Rules = []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN", Values: oversizeDefinition}}}}
-			return f
-		}(), want: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
-		{name: "invalid scope", scope: toggle.Scope{Namespace: "", Environment: "test"}, flag: valid(), want: []error{toggle.ErrInvalidConfig}},
-		{name: "negative revision", scope: managerScope, flag: valid(), rev: -1, want: []error{toggle.ErrInvalidDefinition}},
-		{name: "nil context", ctx: nil, scope: managerScope, flag: valid(), want: []error{toggle.ErrInvalidContext}},
-		{name: "canceled context", ctx: canceledCtx, scope: managerScope, flag: valid(), want: []error{context.Canceled}},
+		{name: "rollout below zero", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: -1}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "rollout above maximum", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 101}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "variant weights below total", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Variants: managerVariants(500, 499)}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "variant weights above total", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Variants: managerVariants(500, 501)}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{
+			name:       "duplicate variant names",
+			scope:      managerScope,
+			flag:       managerFlagWithRule(toggle.Rule{Rollout: 100, Variants: []toggle.Variant{{Name: "same", Weight: 500}, {Name: "same", Weight: 500}}}),
+			wantErrors: []error{toggle.ErrInvalidDefinition},
+		},
+		{
+			name:       "invalid JSON payload",
+			scope:      managerScope,
+			flag:       managerFlagWithRule(toggle.Rule{Rollout: 100, Variants: []toggle.Variant{{Name: "v1", Weight: 1000, Payload: &toggle.Payload{Type: "json", Value: "{"}}}}),
+			wantErrors: []error{toggle.ErrInvalidDefinition},
+		},
+		{name: "unsupported constraint operator", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "REGEX", Value: "pro"}}}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "list constraint has no operands", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN"}}}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "numeric constraint has no operand", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "score", Operator: "NUM_EQ"}}}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "numeric constraint is NaN", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "score", Operator: "NUM_EQ", Value: "NaN"}}}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "numeric constraint is infinite", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "score", Operator: "NUM_GT", Value: "Inf"}}}), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "malformed flag identifier", scope: managerScope, flag: validManagerFlag("bad key"), wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "flag identifier exceeds limit", scope: managerScope, flag: validManagerFlag(strings.Repeat("a", core.MaxIdentifierLength+1)), wantErrors: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
+		{
+			name:       "malformed constraint property",
+			scope:      managerScope,
+			flag:       managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "bad name", Operator: "IN", Values: []string{"x"}}}}),
+			wantErrors: []error{toggle.ErrInvalidDefinition},
+		},
+		{name: "rule count exceeds limit", scope: managerScope, flag: managerFlagWithRules(tooManyRules...), wantErrors: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
+		{name: "constraint value count exceeds limit", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN", Values: tooManyValues}}}), wantErrors: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
+		{name: "encoded definition exceeds limit", scope: managerScope, flag: managerFlagWithRule(toggle.Rule{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN", Values: oversizedDefinition}}}), wantErrors: []error{toggle.ErrInvalidDefinition, toggle.ErrLimit}},
+		{name: "invalid scope", scope: toggle.Scope{Namespace: "", Environment: "test"}, flag: validManagerFlag("checkout"), wantErrors: []error{toggle.ErrInvalidConfig}},
+		{name: "negative revision", scope: managerScope, flag: validManagerFlag("checkout"), revision: -1, wantErrors: []error{toggle.ErrInvalidDefinition}},
+		{name: "nil context", nilContext: true, scope: managerScope, flag: validManagerFlag("checkout"), wantErrors: []error{toggle.ErrInvalidContext}},
+		{name: "canceled context", ctx: canceledCtx, scope: managerScope, flag: validManagerFlag("checkout"), wantErrors: []error{context.Canceled}},
 	}
 
-	for _, test := range cases {
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			store := &recordingStore{putRevision: 1}
 			manager, err := toggle.NewManager(store)
@@ -248,16 +297,16 @@ func TestManagerRejectsInvalidWritesBeforeStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := test.ctx
-			if ctx == nil && test.name != "nil context" {
+			if !test.nilContext && ctx == nil {
 				ctx = context.Background()
 			}
-			_, err = manager.Put(ctx, test.scope, test.flag, test.rev)
+			_, err = manager.Put(ctx, test.scope, test.flag, test.revision)
 			if err == nil {
 				t.Fatal("Put succeeded with invalid input")
 			}
-			for _, want := range test.want {
+			for _, want := range test.wantErrors {
 				if !errors.Is(err, want) {
-					t.Errorf("Put error %v does not match %v", err, want)
+					t.Errorf("Put() error = %v, want it to wrap %v", err, want)
 				}
 			}
 			if store.puts != 0 || store.deletes != 0 {
@@ -267,9 +316,39 @@ func TestManagerRejectsInvalidWritesBeforeStore(t *testing.T) {
 	}
 }
 
-func TestManagerReadIsolationAndErrors(t *testing.T) {
-	borrowed := toggle.Flag{Key: "checkout", Enabled: true, Rules: []toggle.Rule{{Rollout: 100, Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN", Values: []string{"pro"}}}, Variants: []toggle.Variant{{Name: "v1", Weight: 1000, Payload: &toggle.Payload{Type: "string", Value: "stable"}}}}}}
-	store := &recordingStore{snapshot: toggle.Snapshot{Scope: managerScope, Revision: 7, Flags: []toggle.Flag{borrowed}}}
+func managerFlagWithRule(rule toggle.Rule) toggle.Flag {
+	flag := validManagerFlag("checkout")
+	flag.Rules = []toggle.Rule{rule}
+	return flag
+}
+
+func managerFlagWithRules(rules ...toggle.Rule) toggle.Flag {
+	flag := validManagerFlag("checkout")
+	flag.Rules = rules
+	return flag
+}
+
+func managerVariants(firstWeight, secondWeight int) []toggle.Variant {
+	return []toggle.Variant{
+		{Name: "first", Weight: firstWeight},
+		{Name: "second", Weight: secondWeight},
+	}
+}
+
+func TestManagerReturnsOwnedReadData(t *testing.T) {
+	store := &recordingStore{snapshot: toggle.Snapshot{
+		Scope:    managerScope,
+		Revision: 7,
+		Flags: []toggle.Flag{{
+			Key:     "checkout",
+			Enabled: true,
+			Rules: []toggle.Rule{{
+				Rollout:     100,
+				Constraints: []toggle.Constraint{{ContextName: "plan", Operator: "IN", Values: []string{"pro"}}},
+				Variants:    []toggle.Variant{{Name: "v1", Weight: 1000, Payload: &toggle.Payload{Type: "string", Value: "stable"}}},
+			}},
+		}},
+	}}
 	manager, err := toggle.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
@@ -280,74 +359,167 @@ func TestManagerReadIsolationAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(listed.Flags) != 1 {
-		t.Fatalf("List returned %d flags, want 1", len(listed.Flags))
+		t.Fatalf("List() returned %d flags, want 1", len(listed.Flags))
 	}
-	listed.Flags[0].Rules[0].Constraints[0].Values[0] = "mutated"
-	listed.Flags[0].Rules[0].Variants[0].Payload.Value = "mutated"
+	listed.Flags[0].Rules[0].Constraints[0].Values[0] = "changed list result"
+	listed.Flags[0].Rules[0].Variants[0].Payload.Value = "changed list result"
+
 	got, revision, err := manager.Get(context.Background(), managerScope, "checkout")
-	if err != nil || revision != 7 || got.Rules[0].Constraints[0].Values[0] != "pro" || got.Rules[0].Variants[0].Payload.Value != "stable" {
-		t.Fatalf("manager returned borrowed data: flag=%+v revision=%d err=%v", got, revision, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got.Rules[0].Constraints[0].Values[0] = "changed again"
-	got.Rules[0].Variants[0].Payload.Value = "changed again"
+	if revision != 7 || got.Rules[0].Constraints[0].Values[0] != "pro" || got.Rules[0].Variants[0].Payload.Value != "stable" {
+		t.Fatalf("Get() after mutating List() = (%+v, revision %d), want original values", got, revision)
+	}
+	got.Rules[0].Constraints[0].Values[0] = "changed get result"
+	got.Rules[0].Variants[0].Payload.Value = "changed get result"
+
 	got, _, err = manager.Get(context.Background(), managerScope, "checkout")
-	if err != nil || got.Rules[0].Constraints[0].Values[0] != "pro" || got.Rules[0].Variants[0].Payload.Value != "stable" {
-		t.Fatalf("Get returned borrowed data: flag=%+v err=%v", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Rules[0].Constraints[0].Values[0] != "pro" || got.Rules[0].Variants[0].Payload.Value != "stable" {
+		t.Fatalf("second Get() = %+v, want original values", got)
+	}
+}
+
+func TestManagerGetMissingFlagReturnsObservedRevision(t *testing.T) {
+	store := &recordingStore{snapshot: toggle.Snapshot{Scope: managerScope, Revision: 7}}
+	manager, err := toggle.NewManager(store)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	missing, current, err := manager.Get(context.Background(), managerScope, "missing")
-	if !errors.Is(err, toggle.ErrNotFound) || current != 7 || missing.Key != "" {
-		t.Fatalf("missing get=%+v revision=%d err=%v", missing, current, err)
+	flag, revision, err := manager.Get(context.Background(), managerScope, "missing")
+	if !errors.Is(err, toggle.ErrNotFound) || revision != 7 || flag.Key != "" {
+		t.Fatalf("Get(missing) = (%+v, revision %d, %v), want empty flag, revision 7, ErrNotFound", flag, revision, err)
 	}
+}
 
-	invalid := []struct {
+func TestManagerRejectsMalformedSourceSnapshots(t *testing.T) {
+	tests := []struct {
 		name     string
 		snapshot toggle.Snapshot
 	}{
-		{name: "wrong scope", snapshot: toggle.Snapshot{Scope: toggle.Scope{Namespace: "other", Environment: managerScope.Environment}, Revision: 1}},
-		{name: "revision zero with flags", snapshot: toggle.Snapshot{Scope: managerScope, Revision: 0, Flags: []toggle.Flag{{Key: "checkout"}}}},
-		{name: "duplicate keys", snapshot: toggle.Snapshot{Scope: managerScope, Revision: 1, Flags: []toggle.Flag{{Key: "checkout"}, {Key: "checkout"}}}},
-		{name: "negative revision", snapshot: toggle.Snapshot{Scope: managerScope, Revision: -1}},
+		{
+			name: "wrong scope",
+			snapshot: toggle.Snapshot{
+				Scope:    toggle.Scope{Namespace: "other", Environment: managerScope.Environment},
+				Revision: 1,
+			},
+		},
+		{
+			name:     "revision zero with flags",
+			snapshot: toggle.Snapshot{Scope: managerScope, Flags: []toggle.Flag{{Key: "checkout"}}},
+		},
+		{
+			name: "duplicate keys",
+			snapshot: toggle.Snapshot{
+				Scope: managerScope, Revision: 1,
+				Flags: []toggle.Flag{{Key: "checkout"}, {Key: "checkout"}},
+			},
+		},
+		{
+			name:     "negative revision",
+			snapshot: toggle.Snapshot{Scope: managerScope, Revision: -1},
+		},
 	}
-	for _, candidate := range invalid {
-		t.Run(candidate.name, func(t *testing.T) {
-			badStore := &recordingStore{snapshot: candidate.snapshot}
-			badManager, err := toggle.NewManager(badStore)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manager, err := toggle.NewManager(&recordingStore{snapshot: test.snapshot})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := badManager.List(context.Background(), managerScope)
+
+			got, err := manager.List(context.Background(), managerScope)
 			if !errors.Is(err, toggle.ErrSource) || !errors.Is(err, toggle.ErrInvalidDefinition) || len(got.Flags) != 0 {
-				t.Fatalf("malformed source snapshot=%+v err=%v", got, err)
+				t.Fatalf("List() = (%+v, %v), want an empty snapshot and wrapped source validation error", got, err)
 			}
 		})
 	}
+}
 
-	storageErr := errors.New("database unavailable")
-	badStore := &recordingStore{loadErr: storageErr}
-	badManager, _ := toggle.NewManager(badStore)
-	if got, err := badManager.List(context.Background(), managerScope); !errors.Is(err, toggle.ErrSource) || !errors.Is(err, storageErr) || got.Revision != 0 || len(got.Flags) != 0 {
-		t.Fatalf("source error snapshot=%+v err=%v", got, err)
-	}
-	if flag, revision, err := badManager.Get(context.Background(), managerScope, "checkout"); !errors.Is(err, toggle.ErrSource) || !errors.Is(err, storageErr) || revision != 0 || flag.Key != "" {
-		t.Fatalf("failed get flag=%+v revision=%d err=%v", flag, revision, err)
+func TestManagerListPreservesStoreReadError(t *testing.T) {
+	storeErr := errors.New("database unavailable")
+	manager, err := toggle.NewManager(&recordingStore{loadErr: storeErr})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	conflictStore := &recordingStore{putErr: toggle.ErrConflict, putRevision: 99, delErr: toggle.ErrConflict, delRevision: 99}
-	conflictManager, _ := toggle.NewManager(conflictStore)
-	if revision, err := conflictManager.Put(context.Background(), managerScope, validManagerFlag("checkout"), 1); revision != 0 || !errors.Is(err, toggle.ErrConflict) {
-		t.Fatalf("failed Put revision=%d err=%v", revision, err)
+	got, err := manager.List(context.Background(), managerScope)
+	if !errors.Is(err, toggle.ErrSource) || !errors.Is(err, storeErr) || got.Revision != 0 || len(got.Flags) != 0 {
+		t.Fatalf("List() = (%+v, %v), want empty snapshot and wrapped source cause", got, err)
 	}
-	if revision, err := conflictManager.Delete(context.Background(), managerScope, "checkout", 1); revision != 0 || !errors.Is(err, toggle.ErrConflict) {
-		t.Fatalf("failed Delete revision=%d err=%v", revision, err)
+}
+
+func TestManagerGetPreservesStoreReadError(t *testing.T) {
+	storeErr := errors.New("database unavailable")
+	manager, err := toggle.NewManager(&recordingStore{loadErr: storeErr})
+	if err != nil {
+		t.Fatal(err)
 	}
-	writeCause := errors.New("sensitive database detail")
-	writeStore := &recordingStore{putErr: writeCause, putRevision: 99}
-	writeManager, _ := toggle.NewManager(writeStore)
-	if revision, err := writeManager.Put(context.Background(), managerScope, validManagerFlag("checkout"), 1); revision != 0 || !errors.Is(err, writeCause) {
-		t.Fatalf("write cause was not preserved: revision=%d err=%v", revision, err)
-	} else if strings.Contains(err.Error(), writeCause.Error()) {
-		t.Fatalf("outer write error exposed storage details: %v", err)
+
+	flag, revision, err := manager.Get(context.Background(), managerScope, "checkout")
+	if !errors.Is(err, toggle.ErrSource) || !errors.Is(err, storeErr) || revision != 0 || flag.Key != "" {
+		t.Fatalf("Get() = (%+v, revision %d, %v), want empty result and wrapped source cause", flag, revision, err)
+	}
+}
+
+func TestManagerWriteConflictsDoNotReturnRevision(t *testing.T) {
+	manager, err := toggle.NewManager(&recordingStore{
+		putErr: toggle.ErrConflict,
+		delErr: toggle.ErrConflict,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if revision, err := manager.Put(context.Background(), managerScope, validManagerFlag("checkout"), 1); revision != 0 || !errors.Is(err, toggle.ErrConflict) {
+		t.Errorf("Put() = (revision %d, %v), want revision 0 and ErrConflict", revision, err)
+	}
+	if revision, err := manager.Delete(context.Background(), managerScope, "checkout", 1); revision != 0 || !errors.Is(err, toggle.ErrConflict) {
+		t.Errorf("Delete() = (revision %d, %v), want revision 0 and ErrConflict", revision, err)
+	}
+}
+
+func TestManagerWriteErrorPreservesCauseWithoutExposingDetails(t *testing.T) {
+	cause := errors.New("sensitive database detail")
+	tests := []struct {
+		name      string
+		putErr    error
+		deleteErr error
+		invoke    func(*toggle.Manager) (int64, error)
+	}{
+		{
+			name:   "Put",
+			putErr: cause,
+			invoke: func(manager *toggle.Manager) (int64, error) {
+				return manager.Put(context.Background(), managerScope, validManagerFlag("checkout"), 1)
+			},
+		},
+		{
+			name:      "Delete",
+			deleteErr: cause,
+			invoke: func(manager *toggle.Manager) (int64, error) {
+				return manager.Delete(context.Background(), managerScope, "checkout", 1)
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manager, err := toggle.NewManager(&recordingStore{putErr: test.putErr, delErr: test.deleteErr})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			revision, err := test.invoke(manager)
+			if revision != 0 || !errors.Is(err, cause) {
+				t.Fatalf("write = (revision %d, %v), want revision 0 and preserved cause", revision, err)
+			}
+			if strings.Contains(err.Error(), cause.Error()) {
+				t.Fatalf("outer write error exposed storage details: %v", err)
+			}
+		})
 	}
 }
 

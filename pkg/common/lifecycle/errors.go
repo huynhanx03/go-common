@@ -6,30 +6,30 @@ import (
 )
 
 var (
-	ErrInvalidOptions     = errors.New("lifecycle: invalid options")
-	ErrInvalidComponent   = errors.New("lifecycle: invalid component")
-	ErrDuplicateComponent = errors.New("lifecycle: duplicate component")
-	ErrInvalidState       = errors.New("lifecycle: invalid state")
-	ErrUnexpectedExit     = errors.New("lifecycle: required component exited unexpectedly")
-	ErrComponentPanic     = errors.New("lifecycle: component panic")
+	ErrInvalidOptions        = errors.New("lifecycle: invalid options")
+	ErrInvalidRegistration   = errors.New("lifecycle: invalid registration")
+	ErrDuplicateRegistration = errors.New("lifecycle: duplicate registration")
+	ErrInvalidState          = errors.New("lifecycle: invalid state")
+	ErrUnexpectedExit        = errors.New("lifecycle: required component exited unexpectedly")
+	ErrLifecyclePanic        = errors.New("lifecycle: lifecycle operation panic")
 )
 
-// ComponentError identifies which lifecycle boundary failed while preserving
+// RegistrationError identifies which lifecycle entry failed while preserving
 // the original error for errors.Is/errors.As.
-type ComponentError struct {
-	Component string
+type RegistrationError struct {
+	Name      string
 	Operation string
 	Err       error
 }
 
-func (err *ComponentError) Error() string {
+func (err *RegistrationError) Error() string {
 	if err == nil {
-		return "lifecycle: component error"
+		return "lifecycle: registration error"
 	}
-	return fmt.Sprintf("lifecycle: component %q %s: %v", err.Component, err.Operation, err.Err)
+	return fmt.Sprintf("lifecycle: registration %q %s: %v", err.Name, err.Operation, err.Err)
 }
 
-func (err *ComponentError) Unwrap() error {
+func (err *RegistrationError) Unwrap() error {
 	if err == nil {
 		return nil
 	}

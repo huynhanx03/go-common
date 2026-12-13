@@ -151,10 +151,10 @@ func (r *Runtime) Stats() Stats {
 	return Stats{Queued: len(r.queue), Running: r.running}
 }
 
-// Close stops admission and drains accepted messages. If ctx expires, handler
+// Shutdown stops admission and drains accepted messages. If ctx expires, handler
 // contexts are canceled; handlers must cooperate for workers to exit. Repeated
 // calls may wait for that remaining work.
-func (r *Runtime) Close(ctx context.Context) error {
+func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	r.closed = true
 	r.changed.Broadcast()

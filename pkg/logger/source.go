@@ -32,8 +32,6 @@ func callerFields(skip int) []zap.Field {
 	}
 }
 
-// isInfrastructureFrame skips wrappers and generated database code while
-// resolving a call site; it never filters or suppresses the log entry.
 func isInfrastructureFrame(function string) bool {
 	return strings.HasPrefix(function, "runtime.") ||
 		strings.Contains(function, "/pkg/logger.") ||

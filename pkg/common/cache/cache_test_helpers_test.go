@@ -104,7 +104,7 @@ func (m *memoryL1) RevokeMany(ctx context.Context, keys ...string) error {
 	}
 	return nil
 }
-func (m *memoryL1) Close() { m.closed.Add(1) }
+func (m *memoryL1) Shutdown(context.Context) error { m.closed.Add(1); return nil }
 func (m *memoryL1) next(key string) {
 	m.versions[key] = fmt.Sprintf("v%d", len(m.versions)+1)
 	delete(m.values, key)
@@ -184,7 +184,7 @@ func (m *memoryL2) RevokeMany(_ context.Context, keys ...string) error {
 	}
 	return nil
 }
-func (m *memoryL2) Close() { m.closed.Add(1) }
+func (m *memoryL2) Shutdown(context.Context) error { m.closed.Add(1); return nil }
 func (m *memoryL2) next(key string) {
 	m.versions[key] = fmt.Sprintf("v%d", len(m.versions)+1)
 	delete(m.values, key)

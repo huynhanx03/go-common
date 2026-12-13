@@ -441,7 +441,16 @@ func TestLinkedListBuffer_PushBack(t *testing.T) {
 
 			// Read all data
 			buf := make([]byte, 100)
-			n, _ := ll.Read(buf)
+			n, err := ll.Read(buf)
+			if tt.wantLen == 0 {
+				if n != 0 || !errors.Is(err, io.EOF) {
+					t.Fatalf("Read(empty) = (%d, %v), want (0, EOF)", n, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Read(%d bytes): %v", len(buf), err)
+			}
 			if string(buf[:n]) != tt.wantData {
 				t.Errorf("data = %q, want %q", buf[:n], tt.wantData)
 			}
@@ -550,7 +559,13 @@ func TestLinkedListBuffer_Peek(t *testing.T) {
 		ll.PushBack([]byte("hello"))
 
 		before := ll.Buffered()
-		ll.Peek(3)
+		slices, err := ll.Peek(3)
+		if err != nil {
+			t.Fatalf("Peek(3) error = %v", err)
+		}
+		if got := bytes.Join(slices, nil); !bytes.Equal(got, []byte("hel")) {
+			t.Fatalf("Peek(3) = %q, want hel", got)
+		}
 		after := ll.Buffered()
 
 		if before != after {
@@ -611,12 +626,17 @@ func TestLinkedListBuffer_PeekWithBytes(t *testing.T) {
 		ll.PushBack([]byte("data"))
 
 		existing := [][]byte{nil, {}}
-		slices, _ := ll.PeekWithBytes(0, existing...)
+		slices, err := ll.PeekWithBytes(0, existing...)
+		if err != nil {
+			t.Fatalf("PeekWithBytes() error = %v", err)
+		}
 
-		// Empty slices should be skipped
-		for _, s := range slices {
-			if len(s) == 0 {
-				t.Error("empty slice should be skipped")
+		if got, want := bytes.Join(slices, nil), []byte("data"); !bytes.Equal(got, want) {
+			t.Fatalf("PeekWithBytes() = %q, want %q", got, want)
+		}
+		for _, slice := range slices {
+			if len(slice) == 0 {
+				t.Fatal("PeekWithBytes() returned an empty slice")
 			}
 		}
 	})
@@ -721,11 +741,13 @@ func TestLinkedListBuffer_Discard(t *testing.T) {
 		ll := &LinkedListBuffer{}
 		ll.PushBack([]byte("ABCDE"))
 
-		ll.Discard(3) // Discard "ABC"
+		if discarded, err := ll.Discard(3); err != nil || discarded != 3 {
+			t.Fatalf("Discard(3) = (%d, %v), want (3, nil)", discarded, err)
+		}
 
 		// Remaining should be "DE"
 		buf := make([]byte, 10)
-		n, _ := ll.Read(buf)
+		n := mustLinkedListRead(t, ll, buf)
 		if string(buf[:n]) != "DE" {
 			t.Errorf("remaining = %q, want %q", buf[:n], "DE")
 		}
@@ -1075,7 +1097,7 @@ func TestLinkedListBuffer_Reset(t *testing.T) {
 		ll.PushBack([]byte("second"))
 
 		buf := make([]byte, 10)
-		n, _ := ll.Read(buf)
+		n := mustLinkedListRead(t, ll, buf)
 		if string(buf[:n]) != "second" {
 			t.Errorf("data = %q, want %q", buf[:n], "second")
 		}

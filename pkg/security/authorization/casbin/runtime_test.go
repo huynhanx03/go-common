@@ -114,10 +114,15 @@ func TestPrepareDoesNotMutateAndPublishIsAtomic(t *testing.T) {
 	var stop atomic.Bool
 	var mixed atomic.Int64
 	var wait sync.WaitGroup
-	for range 16 {
+	const workers = 16
+	oldObserved := make(chan struct{}, workers)
+	newObserved := make(chan struct{}, workers)
+	for range workers {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			reportedOld := false
+			reportedNew := false
 			for !stop.Load() {
 				for _, action := range []string{"read", "write"} {
 					decision, authErr := runtime.Authorize(
@@ -148,16 +153,42 @@ func TestPrepareDoesNotMutateAndPublishIsAtomic(t *testing.T) {
 					if !valid {
 						mixed.Add(1)
 					}
+					if decision.Revision == 2 && !reportedNew {
+						newObserved <- struct{}{}
+						reportedNew = true
+					}
+				}
+				if !reportedOld {
+					oldObserved <- struct{}{}
+					reportedOld = true
 				}
 			}
 		}()
 	}
-	time.Sleep(5 * time.Millisecond)
+	defer func() {
+		stop.Store(true)
+		wait.Wait()
+	}()
+
+	waitForWorkers := func(observed <-chan struct{}, phase string) {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for range workers {
+			select {
+			case <-observed:
+			case <-timer.C:
+				t.Fatalf("not every worker observed %s revision", phase)
+			}
+		}
+	}
+	waitForWorkers(oldObserved, "the initial")
+
 	runtime.SetDesiredRevision(2)
 	if err := runtime.Publish(prepared); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(5 * time.Millisecond)
+	waitForWorkers(newObserved, "the published")
 	stop.Store(true)
 	wait.Wait()
 	if got := mixed.Load(); got != 0 {

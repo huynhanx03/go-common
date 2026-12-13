@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
+
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 )
 
 func isNil(value any) bool {
@@ -36,8 +38,8 @@ func identifier(value string) bool {
 	if value == "" || value == "." || value == ".." || len(value) > MaxIdentifierBytes {
 		return false
 	}
-	for _, char := range value {
-		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune("._:-", char)) {
+	for index := 0; index < len(value); index++ {
+		if !commonbytes.IsASCIIIdentifierByte(value[index]) {
 			return false
 		}
 	}

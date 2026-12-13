@@ -19,16 +19,16 @@ import (
 
 func TestNewLoggerWritesConfiguredStructuredOutput(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "nested", "service.log")
-	log, err := NewLogger(LoggerConfig{
-		Mode: settings.EnvProd, Service: "api", Env: settings.EnvProd,
+	log, err := NewLogger(settings.Logger{
+		Environment: settings.EnvProd, Service: "api",
 		Version: "1.2.3", Filename: filename, DisableSampling: true,
 	})
 	if err != nil {
 		t.Fatalf("NewLogger() error = %v", err)
 	}
 	log.Info(WithRequestID(context.Background(), "req-1"), "started")
-	if err := log.Sync(); err != nil && !isStdoutSyncErr(err) {
-		t.Fatalf("Sync() error = %v", err)
+	if err := log.Shutdown(context.Background()); err != nil && !isStdoutSyncErr(err) {
+		t.Fatalf("Shutdown() error = %v", err)
 	}
 	raw, err := os.ReadFile(filename)
 	if err != nil {
@@ -51,13 +51,13 @@ func TestNewLoggerWritesConfiguredStructuredOutput(t *testing.T) {
 func TestNewLoggerSelectsDevAndProductionLevels(t *testing.T) {
 	for _, test := range []struct {
 		name   string
-		config LoggerConfig
+		config settings.Logger
 		want   zapcore.Level
 	}{
-		{"default mode", LoggerConfig{}, zapcore.DebugLevel},
-		{"development", LoggerConfig{Mode: settings.EnvDev}, zapcore.DebugLevel},
-		{"staging", LoggerConfig{Mode: settings.EnvStaging}, zapcore.InfoLevel},
-		{"production", LoggerConfig{Mode: settings.EnvProd}, zapcore.InfoLevel},
+		{"default mode", settings.Logger{}, zapcore.DebugLevel},
+		{"development", settings.Logger{Environment: settings.EnvDev}, zapcore.DebugLevel},
+		{"staging", settings.Logger{Environment: settings.EnvStaging}, zapcore.InfoLevel},
+		{"production", settings.Logger{Environment: settings.EnvProd}, zapcore.InfoLevel},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			log, err := NewLogger(test.config)
@@ -74,14 +74,14 @@ func TestNewLoggerSelectsDevAndProductionLevels(t *testing.T) {
 func TestNewLoggerRejectsInvalidConfiguration(t *testing.T) {
 	tests := []struct {
 		name   string
-		change func(*LoggerConfig)
+		change func(*settings.Logger)
 	}{
-		{"negative rotation size", func(c *LoggerConfig) { c.MaxSize = -1 }},
-		{"invalid level", func(c *LoggerConfig) { c.Level = "not-a-level" }},
+		{"negative rotation size", func(c *settings.Logger) { c.MaxSize = -1 }},
+		{"invalid level", func(c *settings.Logger) { c.Level = "not-a-level" }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			config := LoggerConfig{Mode: settings.EnvProd, DisableSampling: true}
+			config := settings.Logger{Environment: settings.EnvProd, DisableSampling: true}
 			test.change(&config)
 			if _, err := NewLogger(config); !errors.Is(err, ErrInvalidConfig) {
 				t.Fatalf("NewLogger() error = %v, want ErrInvalidConfig", err)
@@ -103,7 +103,7 @@ func TestNewLoggerRejectsUnusableFilePaths(t *testing.T) {
 		{"file as parent directory", filepath.Join(parentFile, "service.log")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := NewLogger(LoggerConfig{Mode: settings.EnvProd, Filename: test.filename}); err == nil {
+			if _, err := NewLogger(settings.Logger{Environment: settings.EnvProd, Filename: test.filename}); err == nil {
 				t.Fatal("NewLogger() accepted an unusable file path")
 			}
 		})
@@ -116,18 +116,18 @@ func TestMustNewLoggerPanicsOnInvalidConfig(t *testing.T) {
 			t.Fatal("MustNewLogger did not panic")
 		}
 	}()
-	MustNewLogger(LoggerConfig{Level: "invalid"})
+	MustNewLogger(settings.Logger{Level: "invalid"})
 }
 
 func TestMustNewLoggerReturnsUsableLogger(t *testing.T) {
-	log := MustNewLogger(LoggerConfig{Mode: settings.EnvProd, DisableSampling: true})
+	log := MustNewLogger(settings.Logger{Environment: settings.EnvProd, DisableSampling: true})
 	if err := log.SetLevel("debug"); err != nil || log.CurrentLevel() != "debug" {
 		t.Fatalf("MustNewLogger result level = %q, err = %v", log.CurrentLevel(), err)
 	}
 }
 
 func TestLoggerLevelControlAndUnavailableHandler(t *testing.T) {
-	log, err := NewLogger(LoggerConfig{Mode: settings.EnvProd})
+	log, err := NewLogger(settings.Logger{Environment: settings.EnvProd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,13 +160,13 @@ func TestLoggerLevelControlAndUnavailableHandler(t *testing.T) {
 	}
 }
 
-func TestLoggerSyncHandlesInvalidAndUnsupportedErrors(t *testing.T) {
+func TestLoggerShutdownHandlesInvalidAndUnsupportedErrors(t *testing.T) {
 	var nilLogger *Logger
-	if err := nilLogger.Sync(); !errors.Is(err, ErrInvalidLogger) {
-		t.Fatalf("nil Sync() error = %v", err)
+	if err := nilLogger.Shutdown(context.Background()); !errors.Is(err, ErrInvalidLogger) {
+		t.Fatalf("nil Shutdown() error = %v", err)
 	}
-	if err := (&Logger{}).Sync(); !errors.Is(err, ErrInvalidLogger) {
-		t.Fatalf("zero logger Sync() error = %v", err)
+	if err := (&Logger{}).Shutdown(context.Background()); !errors.Is(err, ErrInvalidLogger) {
+		t.Fatalf("zero logger Shutdown() error = %v", err)
 	}
 	for _, syncErr := range []error{syscall.ENOTTY, syscall.EINVAL, syscall.EBADF, syscall.ENOTSUP} {
 		log := Wrap(zap.New(zapcore.NewCore(
@@ -174,8 +174,8 @@ func TestLoggerSyncHandlesInvalidAndUnsupportedErrors(t *testing.T) {
 			failingSyncer{err: syncErr},
 			zapcore.DebugLevel,
 		)))
-		if err := log.Sync(); err != nil {
-			t.Errorf("Sync() for unsupported stream error %v = %v, want nil", syncErr, err)
+		if err := log.Shutdown(context.Background()); err != nil {
+			t.Errorf("Shutdown() for unsupported stream error %v = %v, want nil", syncErr, err)
 		}
 	}
 	want := errors.New("sync failed")
@@ -184,8 +184,8 @@ func TestLoggerSyncHandlesInvalidAndUnsupportedErrors(t *testing.T) {
 		failingSyncer{err: want},
 		zapcore.DebugLevel,
 	)))
-	if err := log.Sync(); !errors.Is(err, want) {
-		t.Fatalf("Sync() error = %v, want %v", err, want)
+	if err := log.Shutdown(context.Background()); !errors.Is(err, want) {
+		t.Fatalf("Shutdown() error = %v, want %v", err, want)
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/payment"
 )
 
@@ -58,7 +60,7 @@ func TestFetchSubscriptionMapsItemsAndRefs(t *testing.T) {
 		t.Fatalf("item refs = %+v", item)
 	}
 
-	if item.UnitAmount != payment.NewMoney(9900, "usd") {
+	if item.UnitAmount != money.New(9900, "usd") {
 		t.Fatalf("item unit amount = %v", item.UnitAmount)
 	}
 }
@@ -78,7 +80,7 @@ func TestFetchWithLatestInvoiceExpandsCurrentBillingState(t *testing.T) {
 		t.Fatalf("request path = %q", captured.path)
 	}
 	assertQueryContains(t, captured.form, "expand", "latest_invoice")
-	if subscription.LatestInvoiceRef != "in_1" || !subscription.LatestInvoicePaid || subscription.LatestInvoice == nil || subscription.LatestInvoice.AmountPaid != payment.NewMoney(9900, "usd") {
+	if subscription.LatestInvoiceRef != "in_1" || !subscription.LatestInvoicePaid || subscription.LatestInvoice == nil || subscription.LatestInvoice.AmountPaid != money.New(9900, "usd") {
 		t.Fatalf("latest invoice mapping = %+v", subscription)
 	}
 }

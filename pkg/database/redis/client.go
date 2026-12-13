@@ -30,10 +30,11 @@ const (
 )
 
 type RedisEngine struct {
-	client    redisV9.UniversalClient
-	config    *settings.Redis
-	namespace string
-	closeOnce sync.Once
+	client       redisV9.UniversalClient
+	config       *settings.Redis
+	namespace    string
+	shutdownOnce sync.Once
+	shutdownErr  error
 }
 
 var _ cache.L2Engine = (*RedisEngine)(nil)
@@ -150,11 +151,12 @@ func (r *RedisEngine) setDefaultConfig() {
 	}
 }
 
-// Close closes the Redis client once.
-func (r *RedisEngine) Close() {
-	r.closeOnce.Do(func() {
-		_ = r.client.Close()
+// Shutdown closes the Redis client once.
+func (r *RedisEngine) Shutdown(context.Context) error {
+	r.shutdownOnce.Do(func() {
+		r.shutdownErr = r.client.Close()
 	})
+	return r.shutdownErr
 }
 
 // Client returns the underlying Redis client. Direct commands do not apply Namespace.

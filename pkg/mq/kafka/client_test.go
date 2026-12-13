@@ -27,7 +27,7 @@ func TestClient_Integration(t *testing.T) {
 
 	// Used global integrationBrokers set by TestMain
 	if len(integrationBrokers) == 0 {
-		t.Skip("Docker is not running or integration setup failed")
+		t.Fatal("integration setup did not provide a Kafka broker")
 	}
 
 	ctx := context.Background()

@@ -65,6 +65,23 @@ func (d SoftDeleteMixin) FilterQuery(ctx context.Context, query SoftDeleteQuery)
 	}
 }
 
+// Interceptors hides soft-deleted rows from generated Ent queries.
+func (d SoftDeleteMixin) Interceptors() []ent.Interceptor {
+	return []ent.Interceptor{
+		ent.TraverseFunc(func(ctx context.Context, query ent.Query) error {
+			if IsSkipSoftDelete(ctx) {
+				return nil
+			}
+			q, ok := query.(SoftDeleteQuery)
+			if !ok {
+				return fmt.Errorf("ent: unexpected query type %T for soft delete", query)
+			}
+			d.P(q)
+			return nil
+		}),
+	}
+}
+
 // SoftDeleteHook converts delete mutations into soft-delete updates,
 // stamping deleted_at (and deleted_by when an actor resolver is registered).
 // The conversion must re-enter the generated client's mutation pipeline,

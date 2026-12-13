@@ -10,37 +10,14 @@ import (
 	"github.com/huynhanx03/go-common/pkg/mq/consumer"
 )
 
-func TestMessageIdentityPrefersValidStableHeaders(t *testing.T) {
+func TestMessageIdentityUsesOnlyAValidStableHeader(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		headers []consumer.Header
 		want    string
 	}{
-		{
-			name: "canonical identity wins over legacy outbox identity",
-			headers: []consumer.Header{
-				{Key: consumer.OutboxMessageIDHeader, Value: []byte("legacy-id")},
-				{Key: consumer.MessageIDHeader, Value: []byte("stable-id")},
-			},
-			want: "stable-id",
-		},
-		{
-			name: "first valid legacy identity is used when canonical identity is absent",
-			headers: []consumer.Header{
-				{Key: consumer.OutboxMessageIDHeader, Value: []byte("bad\x00id")},
-				{Key: consumer.OutboxMessageIDHeader, Value: []byte("legacy-id")},
-				{Key: consumer.OutboxMessageIDHeader, Value: []byte("later-id")},
-			},
-			want: "legacy-id",
-		},
-		{
-			name: "invalid canonical identity does not hide valid legacy identity",
-			headers: []consumer.Header{
-				{Key: consumer.MessageIDHeader, Value: []byte(" bad-id")},
-				{Key: consumer.OutboxMessageIDHeader, Value: []byte("legacy-id")},
-			},
-			want: "legacy-id",
-		},
+		{name: "stable identity", headers: []consumer.Header{{Key: consumer.MessageIDHeader, Value: []byte("stable-id")}}, want: "stable-id"},
+		{name: "invalid identity", headers: []consumer.Header{{Key: consumer.MessageIDHeader, Value: []byte("bad\x00id")}}},
 		{name: "unrelated headers do not become an identity", headers: []consumer.Header{{Key: "traceparent", Value: []byte("trace")}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -173,7 +150,7 @@ func TestRuntimeWindowBoundsSourceReadsForQueuePolicyAndBatching(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer runtime.Close(context.Background())
+			defer runtime.Shutdown(context.Background())
 			gotN, wait := runtime.Window()
 			if gotN != test.wantN || wait != 0 {
 				t.Fatalf("Window() = (%d, %s), want (%d, 0)", gotN, wait, test.wantN)
@@ -184,7 +161,7 @@ func TestRuntimeWindowBoundsSourceReadsForQueuePolicyAndBatching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer batchRuntime.Close(context.Background())
+	defer batchRuntime.Shutdown(context.Background())
 	if size, wait := batchRuntime.Window(); size != 384 || wait <= 0 {
 		t.Fatalf("default batch window = (%d, %s)", size, wait)
 	}

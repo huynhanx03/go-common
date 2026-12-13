@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/huynhanx03/go-common/pkg/money"
+
 	"github.com/huynhanx03/go-common/pkg/payment"
 	stripesdk "github.com/stripe/stripe-go/v87"
 )
@@ -31,7 +33,7 @@ func TestOpenOneTimePaymentBuildsRegionalRequest(t *testing.T) {
 	checkout, appErr := provider.OpenOneTimePayment(context.Background(), &payment.OneTimeCheckout{
 		CustomerAccountRef: "acct_1",
 		LineItems: []payment.OneTimeLineItem{
-			{Amount: payment.NewMoney(200000, "vnd"), ProductName: "One-off"},
+			{Amount: money.New(200000, "vnd"), ProductName: "One-off"},
 		},
 		ReturnURL:      "https://example.test/return",
 		AutomaticTax:   true,
@@ -66,11 +68,11 @@ func TestOpenOneTimePaymentBuildsRegionalRequest(t *testing.T) {
 	}
 
 	// Response mapping: money and tax are currency-aware.
-	if checkout.AmountTotal != payment.NewMoney(200000, "vnd") {
+	if checkout.AmountTotal != money.New(200000, "vnd") {
 		t.Fatalf("AmountTotal = %v", checkout.AmountTotal)
 	}
 
-	if checkout.AmountTax != payment.NewMoney(20000, "vnd") {
+	if checkout.AmountTax != money.New(20000, "vnd") {
 		t.Fatalf("AmountTax = %v", checkout.AmountTax)
 	}
 }
@@ -83,7 +85,7 @@ func TestOpenOneTimePaymentOmitsAutomaticTaxWhenDisabled(t *testing.T) {
 	_, appErr := provider.OpenOneTimePayment(context.Background(), &payment.OneTimeCheckout{
 		CustomerAccountRef: "acct_1",
 		LineItems: []payment.OneTimeLineItem{
-			{Amount: payment.NewMoney(1000, "usd"), ProductName: "One-off"},
+			{Amount: money.New(1000, "usd"), ProductName: "One-off"},
 		},
 		ReturnURL: "https://example.test/return",
 	})
@@ -182,7 +184,7 @@ func TestFetchCheckoutMapsCompletedSession(t *testing.T) {
 	if !checkout.Confirmed() || checkout.PaymentStatus != payment.CheckoutPaymentStatusPaid || checkout.CustomerRef != "cus_1" || checkout.SubscriptionRef != "sub_1" || checkout.InvoiceRef != "in_1" || checkout.PaymentIntentRef != "pi_1" {
 		t.Fatalf("checkout mapping = %+v", checkout)
 	}
-	if checkout.AmountTotal != payment.NewMoney(2500, "usd") || checkout.AmountTax != payment.NewMoney(200, "usd") || checkout.ClientReferenceID != "order_1" {
+	if checkout.AmountTotal != money.New(2500, "usd") || checkout.AmountTax != money.New(200, "usd") || checkout.ClientReferenceID != "order_1" {
 		t.Fatalf("checkout totals/reference = %+v", checkout)
 	}
 }

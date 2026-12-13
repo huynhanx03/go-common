@@ -11,29 +11,29 @@ import (
 func TestValidateConfigRejectsOutOfRangeValues(t *testing.T) {
 	tests := []struct {
 		name   string
-		change func(*LoggerConfig)
+		change func(*settings.Logger)
 	}{
-		{"negative rotation size", func(c *LoggerConfig) { c.MaxSize = -1 }},
-		{"rotation size limit", func(c *LoggerConfig) { c.MaxSize = maxRotationSizeMegabytes + 1 }},
-		{"negative backup count", func(c *LoggerConfig) { c.MaxBackups = -1 }},
-		{"backup count limit", func(c *LoggerConfig) { c.MaxBackups = maxRotationBackups + 1 }},
-		{"negative retention age", func(c *LoggerConfig) { c.MaxAge = -1 }},
-		{"retention age limit", func(c *LoggerConfig) { c.MaxAge = maxRotationAgeDays + 1 }},
-		{"negative initial sampling", func(c *LoggerConfig) { c.SamplingInitial = -1 }},
-		{"initial sampling limit", func(c *LoggerConfig) { c.SamplingInitial = maxSamplingEntries + 1 }},
-		{"negative subsequent sampling", func(c *LoggerConfig) { c.SamplingThereafter = -1 }},
-		{"subsequent sampling limit", func(c *LoggerConfig) { c.SamplingThereafter = maxSamplingEntries + 1 }},
-		{"missing required level", func(c *LoggerConfig) { c.Level = "" }},
-		{"service too long", func(c *LoggerConfig) { c.Service = strings.Repeat("s", maxLoggerMetadataBytes+1) }},
-		{"environment control character", func(c *LoggerConfig) { c.Env = settings.Env("prod\n") }},
-		{"version too long", func(c *LoggerConfig) { c.Version = strings.Repeat("v", maxLoggerVersionBytes+1) }},
-		{"filename too long", func(c *LoggerConfig) { c.Filename = strings.Repeat("f", maxLoggerPathBytes+1) }},
-		{"metadata whitespace", func(c *LoggerConfig) { c.Service = " api" }},
-		{"metadata invalid UTF-8", func(c *LoggerConfig) { c.Service = string([]byte{0xff}) }},
+		{"negative rotation size", func(c *settings.Logger) { c.MaxSize = -1 }},
+		{"rotation size limit", func(c *settings.Logger) { c.MaxSize = maxRotationSizeMegabytes + 1 }},
+		{"negative backup count", func(c *settings.Logger) { c.MaxBackups = -1 }},
+		{"backup count limit", func(c *settings.Logger) { c.MaxBackups = maxRotationBackups + 1 }},
+		{"negative retention age", func(c *settings.Logger) { c.MaxAge = -1 }},
+		{"retention age limit", func(c *settings.Logger) { c.MaxAge = maxRotationAgeDays + 1 }},
+		{"negative initial sampling", func(c *settings.Logger) { c.SamplingInitial = -1 }},
+		{"initial sampling limit", func(c *settings.Logger) { c.SamplingInitial = maxSamplingEntries + 1 }},
+		{"negative subsequent sampling", func(c *settings.Logger) { c.SamplingThereafter = -1 }},
+		{"subsequent sampling limit", func(c *settings.Logger) { c.SamplingThereafter = maxSamplingEntries + 1 }},
+		{"missing required level", func(c *settings.Logger) { c.Level = "" }},
+		{"service too long", func(c *settings.Logger) { c.Service = strings.Repeat("s", maxLoggerMetadataBytes+1) }},
+		{"environment control character", func(c *settings.Logger) { c.Environment = settings.Env("prod\n") }},
+		{"version too long", func(c *settings.Logger) { c.Version = strings.Repeat("v", maxLoggerVersionBytes+1) }},
+		{"filename too long", func(c *settings.Logger) { c.Filename = strings.Repeat("f", maxLoggerPathBytes+1) }},
+		{"metadata whitespace", func(c *settings.Logger) { c.Service = " api" }},
+		{"metadata invalid UTF-8", func(c *settings.Logger) { c.Service = string([]byte{0xff}) }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			config := LoggerConfig{Level: "info"}
+			config := settings.Logger{Level: "info"}
 			test.change(&config)
 			if err := validateConfig(config); !errors.Is(err, ErrInvalidConfig) {
 				t.Fatalf("validateConfig() error = %v, want ErrInvalidConfig", err)
@@ -41,8 +41,8 @@ func TestValidateConfigRejectsOutOfRangeValues(t *testing.T) {
 		})
 	}
 
-	validUpperBounds := LoggerConfig{
-		Level: "info", MaxSize: maxRotationSizeMegabytes, MaxBackups: maxRotationBackups,
+	validUpperBounds := settings.Logger{
+		Output: OutputStdout, Level: "info", MaxSize: maxRotationSizeMegabytes, MaxBackups: maxRotationBackups,
 		MaxAge: maxRotationAgeDays, SamplingInitial: maxSamplingEntries,
 		SamplingThereafter: maxSamplingEntries,
 	}

@@ -5,11 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 
 	"github.com/huynhanx03/go-common/pkg/common/tx"
 )
 
-var ErrInvalidTransaction = errors.New("ent: invalid transaction contract")
+var (
+	ErrInvalidTransaction  = errors.New("ent: invalid transaction contract")
+	ErrTransactionRequired = errors.New("ent: transaction required")
+	ErrTransactionClosed   = errors.New("ent: transaction scope closed")
+)
+
+var _ tx.Manager = (*TxManager[Tx])(nil)
 
 // TransactionPanicError preserves a rollback failure when a callback panics
 // without rendering the recovered value in Error().
@@ -99,8 +106,17 @@ func nilTransaction[T Tx](transaction T) bool {
 	}
 }
 
-// NewTxManager adapts a generated ent client to the shared tx.Manager
-// interface. inject stores the transactional client in the context so
+// TxManager adapts a generated Ent client to the shared tx.Manager interface.
+// It also exposes the active typed transaction to infrastructure adapters.
+// Keep one manager per database client and share it with the repositories and
+// services that must participate in the same transaction.
+type TxManager[T Tx] struct {
+	begin  func(context.Context) (T, error)
+	inject func(context.Context, T) context.Context
+}
+
+// NewTxManager adapts a generated Ent client to a reusable transaction
+// manager. inject stores the transactional client in the context so
 // repositories resolve it instead of the root client:
 //
 //	manager := ent.NewTxManager(client.Tx, func(ctx context.Context, t *gen.Tx) context.Context {
@@ -109,24 +125,81 @@ func nilTransaction[T Tx](transaction T) bool {
 func NewTxManager[T Tx](
 	begin func(context.Context) (T, error),
 	inject func(context.Context, T) context.Context,
-) tx.Manager {
-	return txManager[T]{begin: begin, inject: inject}
+) *TxManager[T] {
+	return &TxManager[T]{begin: begin, inject: inject}
 }
 
-type txManager[T Tx] struct {
-	begin  func(context.Context) (T, error)
-	inject func(context.Context, T) context.Context
-}
-
-func (m txManager[T]) DoInTx(ctx context.Context, fn func(ctx context.Context) error) error {
-	if ctx == nil || fn == nil || m.begin == nil || m.inject == nil {
+// DoInTx executes fn in a transaction, joining an active transaction created
+// by this same manager. A context from another manager starts an independent
+// transaction.
+func (manager *TxManager[T]) DoInTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if manager == nil || fn == nil {
 		return ErrInvalidTransaction
 	}
-	return WithTx(ctx, m.begin, func(t T) error {
-		transactionContext := m.inject(ctx, t)
+	return manager.DoInTxWith(ctx, manager.begin, func(transactionContext context.Context, _ T) error {
+		return fn(transactionContext)
+	})
+}
+
+// DoInTxWith executes fn with both the transaction context and typed Ent
+// transaction. A non-nil begin overrides the default begin function only when
+// this call owns the outer transaction. Nested calls join the existing
+// transaction and ignore begin; no savepoint is created.
+func (manager *TxManager[T]) DoInTxWith(
+	ctx context.Context,
+	begin func(context.Context) (T, error),
+	fn func(context.Context, T) error,
+) error {
+	if manager == nil || ctx == nil || manager.inject == nil || fn == nil {
+		return ErrInvalidTransaction
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if current, ok := ctx.Value(manager).(*txScope[T]); ok {
+		if current == nil || !current.active.Load() {
+			return ErrTransactionClosed
+		}
+		return fn(ctx, current.transaction)
+	}
+	if begin == nil {
+		begin = manager.begin
+	}
+	if begin == nil {
+		return ErrInvalidTransaction
+	}
+	return WithTx(ctx, begin, func(transaction T) error {
+		transactionContext := manager.inject(ctx, transaction)
 		if transactionContext == nil {
 			return ErrInvalidTransaction
 		}
-		return fn(transactionContext)
+		scope := &txScope[T]{transaction: transaction}
+		scope.active.Store(true)
+		defer scope.active.Store(false)
+		transactionContext = context.WithValue(transactionContext, manager, scope)
+		return fn(transactionContext, transaction)
 	})
+}
+
+// Transaction resolves the active transaction owned by this manager.
+// It returns ErrTransactionRequired when ctx is outside the manager's scope
+// and ErrTransactionClosed when ctx retained a scope after its callback ended.
+func (manager *TxManager[T]) Transaction(ctx context.Context) (T, error) {
+	var zero T
+	if manager == nil || ctx == nil {
+		return zero, ErrInvalidTransaction
+	}
+	scope, ok := ctx.Value(manager).(*txScope[T])
+	if !ok {
+		return zero, ErrTransactionRequired
+	}
+	if scope == nil || !scope.active.Load() {
+		return zero, ErrTransactionClosed
+	}
+	return scope.transaction, nil
+}
+
+type txScope[T Tx] struct {
+	transaction T
+	active      atomic.Bool
 }

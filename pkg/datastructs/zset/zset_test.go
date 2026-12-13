@@ -2,6 +2,7 @@ package zset
 
 import (
 	"strconv"
+	"sync"
 	"testing"
 )
 
@@ -206,6 +207,39 @@ func TestZSetRevRangeNormalizesNegativeAndOutOfRangeIndexes(t *testing.T) {
 	}
 	if got := z.RevRange(-10, -8); len(got) != 0 {
 		t.Fatalf("out-of-range RevRange = %+v, want empty", got)
+	}
+}
+
+func TestZSetConcurrentAddsPreserveScoresAndRanks(t *testing.T) {
+	const workers, entriesPerWorker = 8, 100
+	set := New()
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for worker := range workers {
+		group.Add(1)
+		go func(worker int) {
+			defer group.Done()
+			<-start
+			for entry := range entriesPerWorker {
+				id := worker*entriesPerWorker + entry
+				set.Add(strconv.Itoa(id), float64(id))
+			}
+		}(worker)
+	}
+	close(start)
+	group.Wait()
+
+	if got, want := set.Card(), workers*entriesPerWorker; got != want {
+		t.Fatalf("Card() after concurrent adds = %d, want %d", got, want)
+	}
+	for id := range workers * entriesPerWorker {
+		key := strconv.Itoa(id)
+		if score, ok := set.Score(key); !ok || score != float64(id) {
+			t.Fatalf("Score(%q) = (%g, %t), want (%d, true)", key, score, ok, id)
+		}
+		if rank, ok := set.Rank(key); !ok || rank != id {
+			t.Fatalf("Rank(%q) = (%d, %t), want (%d, true)", key, rank, ok, id)
+		}
 	}
 }
 

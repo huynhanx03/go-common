@@ -27,7 +27,7 @@ import (
 
 func TestEtcdLeaseIntegration(t *testing.T) {
 	t.Run("fences follow ownership creation and stale handles cannot affect a new owner", func(t *testing.T) {
-		cluster := containers.StartEtcd(t, 1)
+		cluster := containers.EtcdClusterForTest(t, 1)
 		client := newClient(t, cluster.Endpoints(), nil)
 		adapter := newAdapter(t, client, "tenant/a")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -87,7 +87,7 @@ func TestEtcdLeaseIntegration(t *testing.T) {
 	})
 
 	t.Run("concurrent owners contend and namespaces isolate resources", func(t *testing.T) {
-		cluster := containers.StartEtcd(t, 1)
+		cluster := containers.EtcdClusterForTest(t, 1)
 		client := newClient(t, cluster.Endpoints(), nil)
 		firstNamespace := newAdapter(t, client, "tenant/a")
 		secondNamespace := newAdapter(t, client, "tenant/b")
@@ -152,7 +152,7 @@ func TestEtcdLeaseIntegration(t *testing.T) {
 }
 
 func TestEtcdAdvisoryLeaseIntegration(t *testing.T) {
-	cluster := containers.StartEtcd(t, 1)
+	cluster := containers.EtcdClusterForTest(t, 1)
 	client := newClient(t, cluster.Endpoints(), nil)
 	adapter := newAdapter(t, client, "advisory")
 	leases, err := coordination.New(adapter, logger.Wrap(zap.NewNop()), integrationConfig())
@@ -188,7 +188,7 @@ func TestEtcdAdvisoryLeaseIntegration(t *testing.T) {
 }
 
 func TestEtcdReleaseLostResponseIntegration(t *testing.T) {
-	cluster := containers.StartEtcd(t, 1)
+	cluster := containers.EtcdClusterForTest(t, 1)
 	var loseResponse atomic.Bool
 	var injected atomic.Bool
 	client := newClient(t, cluster.Endpoints(), grpc.WithUnaryInterceptor(func(
@@ -242,7 +242,7 @@ func TestEtcdReleaseLostResponseIntegration(t *testing.T) {
 
 func TestEtcdLeaseFailureIntegration(t *testing.T) {
 	t.Run("leader failover preserves ordered grants and quorum loss never runs work", func(t *testing.T) {
-		cluster := containers.StartEtcd(t, 3)
+		cluster := containers.EtcdClusterForTest(t, 3)
 		client := newClient(t, cluster.Endpoints(), nil)
 		adapter := newAdapter(t, client, "failover")
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
@@ -306,7 +306,7 @@ func TestEtcdLeaseFailureIntegration(t *testing.T) {
 				name = "missing ownership rejects callback"
 			}
 			t.Run(name, func(t *testing.T) {
-				cluster := containers.StartEtcd(t, 1)
+				cluster := containers.EtcdClusterForTest(t, 1)
 				control := newClient(t, cluster.Endpoints(), nil)
 				const namespace = "response-loss"
 				const resource = "job"
@@ -348,12 +348,12 @@ func TestEtcdLeaseFailureIntegration(t *testing.T) {
 }
 
 func TestFencedResourceIntegration(t *testing.T) {
-	cluster := containers.StartEtcd(t, 1)
+	cluster := containers.EtcdClusterForTest(t, 1)
 	etcdClient := newClient(t, cluster.Endpoints(), nil)
 	adapter := newAdapter(t, etcdClient, "database-guard")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	postgres, err := sql.Open("postgres", containers.StartPostgres(t))
+	postgres, err := sql.Open("postgres", containers.PostgresForTest(t).ConnectionString())
 	if err != nil {
 		t.Fatal(err)
 	}

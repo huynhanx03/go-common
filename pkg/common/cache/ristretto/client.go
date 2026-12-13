@@ -1,6 +1,7 @@
 package ristretto
 
 import (
+	"context"
 	"sync"
 
 	"github.com/dgraph-io/ristretto/v2"
@@ -51,15 +52,16 @@ func New[K hash.Key, V any](opts ...Option) (*Cache[K, V], error) {
 	return &Cache[K, V]{inner: inner, mu: commonsync.NewRBMutex()}, nil
 }
 
-// Close shuts down the client once.
-func (c *Cache[K, V]) Close() {
+// Shutdown shuts down the client once.
+func (c *Cache[K, V]) Shutdown(context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return
+		return nil
 	}
 	c.closed = true
 	c.inner.Close()
+	return nil
 }
 
 // Stats returns a snapshot of Ristretto's local metrics.

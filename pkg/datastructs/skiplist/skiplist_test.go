@@ -3,6 +3,7 @@ package skiplist
 import (
 	"fmt"
 	"math/rand"
+	"sort"
 	"testing"
 )
 
@@ -275,6 +276,63 @@ func TestEmptySkipList(t *testing.T) {
 	if rank != 0 {
 		t.Fatal("rank in empty list should be 0")
 	}
+}
+
+func TestRanksAndRangesMatchReferenceAfterMixedOrderOperations(t *testing.T) {
+	type entry struct {
+		key   string
+		score float64
+	}
+
+	const totalCount = 300
+	list := New()
+	entries := make([]entry, totalCount)
+	for i := range totalCount {
+		entries[i] = entry{key: fmt.Sprintf("member-%03d", i), score: float64((i * 97) % totalCount)}
+	}
+	for i := range totalCount {
+		entry := entries[(i*113)%totalCount]
+		list.Insert(entry.score, entry.key)
+	}
+
+	order := func() {
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].score != entries[j].score {
+				return entries[i].score < entries[j].score
+			}
+			return entries[i].key < entries[j].key
+		})
+	}
+	assertMatches := func() {
+		t.Helper()
+		order()
+		if got := list.Len(); got != len(entries) {
+			t.Fatalf("Len() = %d, want %d", got, len(entries))
+		}
+		for rank, want := range entries {
+			if got := list.GetByRank(rank + 1); got == nil || got.Key != want.key || got.Score != want.score {
+				t.Fatalf("GetByRank(%d) = %v, want {%q, %g}", rank+1, got, want.key, want.score)
+			}
+			if got := list.GetRank(want.score, want.key); got != rank+1 {
+				t.Fatalf("GetRank(%g, %q) = %d, want %d", want.score, want.key, got, rank+1)
+			}
+		}
+	}
+
+	assertMatches()
+	original := append([]entry(nil), entries...)
+	remaining := make([]entry, 0, len(entries))
+	for index, item := range original {
+		if index%3 == 0 {
+			if !list.Delete(item.score, item.key) {
+				t.Fatalf("Delete(%g, %q) returned false", item.score, item.key)
+			}
+			continue
+		}
+		remaining = append(remaining, item)
+	}
+	entries = remaining
+	assertMatches()
 }
 
 func BenchmarkInsert(b *testing.B) {

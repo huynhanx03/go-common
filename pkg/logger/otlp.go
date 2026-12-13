@@ -11,9 +11,11 @@ import (
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.uber.org/zap/zapcore"
+
+	"github.com/huynhanx03/go-common/pkg/settings"
 )
 
-func newOTLPCore(config LoggerConfig) (zapcore.Core, func() error, error) {
+func newOTLPCore(config settings.Logger) (zapcore.Core, func(context.Context) error, error) {
 	ctx := context.Background()
 	endpoint := strings.TrimRight(config.OTLPEndpoint, "/")
 	if !strings.HasSuffix(endpoint, "/v1/logs") {
@@ -35,14 +37,10 @@ func newOTLPCore(config LoggerConfig) (zapcore.Core, func() error, error) {
 		)),
 	)
 	core := otelzap.NewCore(loggerInstrumentationScope, otelzap.WithLoggerProvider(provider))
-	return core, func() error {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultOTLPShutdownTimeout)
-		defer cancel()
-		return provider.Shutdown(shutdownCtx)
-	}, nil
+	return core, provider.Shutdown, nil
 }
 
-func resourceAttributes(config LoggerConfig) []attribute.KeyValue {
+func resourceAttributes(config settings.Logger) []attribute.KeyValue {
 	attributes := make([]attribute.KeyValue, 0, 5)
 	if config.Service != "" {
 		attributes = append(attributes, attribute.String(fieldService, config.Service))
@@ -53,8 +51,8 @@ func resourceAttributes(config LoggerConfig) []attribute.KeyValue {
 	if config.Version != "" {
 		attributes = append(attributes, attribute.String(fieldVersion, config.Version))
 	}
-	if config.Env != "" {
-		attributes = append(attributes, attribute.String(fieldEnvironment, string(config.Env)))
+	if config.Environment != "" {
+		attributes = append(attributes, attribute.String(fieldEnvironment, string(config.Environment)))
 	}
 	if config.ProcessRole != "" {
 		attributes = append(attributes, attribute.String(fieldProcessRole, config.ProcessRole))

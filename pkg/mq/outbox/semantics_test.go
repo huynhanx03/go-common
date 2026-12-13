@@ -349,16 +349,25 @@ func TestRelayNeverClaimsBeyondAvailableConcurrency(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	publishStarted := make(chan struct{}, 2)
+	unexpectedClaim := make(chan ClaimRequest, 1)
 	release := make(chan struct{})
+	releasePublishers := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releasePublishers)
 	var claimCalls atomic.Int32
 	store := storeFuncs{
-		claim: func(_ context.Context, request ClaimRequest) ([]ClaimedMessage, error) {
+		claim: func(claimCtx context.Context, request ClaimRequest) ([]ClaimedMessage, error) {
 			call := claimCalls.Add(1)
 			if call > 1 {
-				t.Fatalf("Claim called while all %d slots were occupied", request.Limit)
+				if claimCtx.Err() == nil {
+					select {
+					case unexpectedClaim <- request:
+					default:
+					}
+				}
+				return nil, errors.New("unexpected claim while publish slots are occupied")
 			}
 			if request.Limit != 2 {
-				t.Fatalf("first Claim limit = %d, want 2", request.Limit)
+				return nil, errors.New("unexpected initial claim limit")
 			}
 			return []ClaimedMessage{
 				{Lease: Lease{MessageID: "message-1", Token: "token-1", Attempt: 1}, Message: validMessage("message-1")},
@@ -367,26 +376,41 @@ func TestRelayNeverClaimsBeyondAvailableConcurrency(t *testing.T) {
 		},
 		markPublished: func(context.Context, Lease, PublishAck) error { return nil },
 	}
+	options := validOptions()
 	relay, err := New(testLog, store, PublisherFunc(func(context.Context, Message) (PublishAck, error) {
 		publishStarted <- struct{}{}
 		<-release
 		return PublishAck{}, nil
-	}), nil, validOptions())
+	}), nil, options)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	result := make(chan error, 1)
 	go func() { result <- relay.Run(ctx) }()
-	<-publishStarted
-	<-publishStarted
-	time.Sleep(25 * time.Millisecond)
+	for range 2 {
+		select {
+		case <-publishStarted:
+		case <-time.After(time.Second):
+			t.Fatal("relay did not start both publishes")
+		}
+	}
+	select {
+	case request := <-unexpectedClaim:
+		t.Fatalf("Claim called while %d publish slots were occupied", request.Limit)
+	case <-time.After(3 * options.PollInterval):
+	}
 	if got := claimCalls.Load(); got != 1 {
 		t.Fatalf("Claim calls with full capacity = %d, want 1", got)
 	}
 	cancel()
-	close(release)
-	if err := <-result; err != nil {
-		t.Fatalf("Run: %v", err)
+	releasePublishers()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run did not stop after cancellation")
 	}
 }
 

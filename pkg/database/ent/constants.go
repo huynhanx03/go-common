@@ -10,6 +10,7 @@ const (
 const (
 	CreatedAtColumnName = "created_at"
 	UpdatedAtColumnName = "updated_at"
+	VersionColumnName   = "version"
 
 	CreatedByColumnName = "created_by"
 	UpdatedByColumnName = "updated_by"

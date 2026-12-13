@@ -36,7 +36,7 @@ func Example_applicationSetup() {
 		TaskQueue: "daily-operations",
 	}, worker.Options{})
 	if err != nil {
-		temporalClient.Close()
+		_ = temporalClient.Shutdown(context.Background())
 		return
 	}
 	processor.SDK().RegisterWorkflowWithOptions(dailyWorkflow, workflow.RegisterOptions{Name: "dailyWorkflow"})
@@ -45,12 +45,19 @@ func Example_applicationSetup() {
 	componentRunner, err := lifecycle.New(log, lifecycle.Options{})
 	if err != nil {
 		processor.Shutdown(ctx)
-		temporalClient.Close()
+		_ = temporalClient.Shutdown(context.Background())
+		return
+	}
+	if err := componentRunner.AddCleanup("temporal-client", func(ctx context.Context) error {
+		return temporalClient.Shutdown(ctx)
+	}); err != nil {
+		processor.Shutdown(ctx)
+		_ = temporalClient.Shutdown(context.Background())
 		return
 	}
 	if err := componentRunner.Add(processor, lifecycle.ComponentOptions{Required: true}); err != nil {
 		processor.Shutdown(ctx)
-		temporalClient.Close()
+		componentRunner.Shutdown(context.WithoutCancel(ctx))
 		return
 	}
 
@@ -66,8 +73,7 @@ func Example_applicationSetup() {
 		CatchupWindow: 15 * time.Minute,
 	})
 	if err != nil {
-		processor.Shutdown(ctx)
-		temporalClient.Close()
+		componentRunner.Shutdown(context.WithoutCancel(ctx))
 		return
 	}
 
@@ -77,15 +83,13 @@ func Example_applicationSetup() {
 		StartDelay: 30 * time.Minute,
 	}, "dailyWorkflow")
 	if err != nil {
-		processor.Shutdown(ctx)
-		temporalClient.Close()
+		componentRunner.Shutdown(context.WithoutCancel(ctx))
 		return
 	}
 
 	// Run blocks until ctx is canceled and shuts the worker down within its budget.
 	_ = componentRunner.Run(ctx)
-	// The runner has stopped the worker before the shared client is closed.
-	temporalClient.Close()
+	// The runner has stopped the worker before closing the shared client.
 }
 
 func dailyWorkflow(ctx workflow.Context) error {

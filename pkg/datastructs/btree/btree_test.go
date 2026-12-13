@@ -10,92 +10,8 @@ import (
 var _ io.Closer = (*Tree)(nil)
 
 // =============================================================================
-// Constructor Tests: NewTree()
-// =============================================================================
-
-func TestNewTree(t *testing.T) {
-	tests := []struct {
-		name string
-	}{
-		{"creates_valid_tree"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tree := NewTree()
-			if tree == nil {
-				t.Fatal("NewTree() returned nil")
-			}
-			defer tree.Close()
-
-			if tree.buffer == nil {
-				t.Error("tree.buffer is nil")
-			}
-			if tree.data == nil {
-				t.Error("tree.data is nil")
-			}
-		})
-	}
-}
-
-func TestNewTree_Stats(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	stats := tree.Stats()
-	// Fresh tree has 1 leaf key (the absoluteMax sentinel)
-	if stats.NumLeafKeys != 1 {
-		t.Errorf("NumLeafKeys = %d, want 1", stats.NumLeafKeys)
-	}
-	// Tree may have more than 1 page due to internal structure
-	if stats.NumPages < 1 {
-		t.Errorf("NumPages = %d, want >= 1", stats.NumPages)
-	}
-	if stats.PageSize != 4096 {
-		t.Errorf("PageSize = %d, want 4096", stats.PageSize)
-	}
-}
-
-func TestNewTree_Integration(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	tree.Set(100, 200)
-	if got := tree.Get(100); got != 200 {
-		t.Errorf("Get(100) = %d, want 200", got)
-	}
-}
-
-// =============================================================================
 // Reset Tests
 // =============================================================================
-
-func TestReset(t *testing.T) {
-	tests := []struct {
-		name  string
-		setup func(*Tree)
-	}{
-		{"fresh_tree", func(t *Tree) {}},
-		{"after_insertions", func(t *Tree) {
-			for i := uint64(1); i <= 100; i++ {
-				t.Set(i, i*10)
-			}
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tree := NewTree()
-			defer tree.Close()
-
-			tt.setup(tree)
-			tree.Reset()
-
-			stats := tree.Stats()
-			if stats.NumLeafKeys != 1 {
-				t.Errorf("after Reset, NumLeafKeys = %d, want 1", stats.NumLeafKeys)
-			}
-		})
-	}
-}
 
 func TestReset_ClearsData(t *testing.T) {
 	tree := NewTree()
@@ -116,36 +32,9 @@ func TestReset_ClearsData(t *testing.T) {
 	}
 }
 
-func TestReset_Sequence(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	// Set -> Reset -> Get
-	tree.Set(50, 500)
-	tree.Reset()
-	if got := tree.Get(50); got != 0 {
-		t.Errorf("after Set->Reset, Get(50) = %d, want 0", got)
-	}
-
-	// Reset -> Set -> Reset -> Get
-	tree.Set(60, 600)
-	tree.Reset()
-	if got := tree.Get(60); got != 0 {
-		t.Errorf("after Reset->Set->Reset, Get(60) = %d, want 0", got)
-	}
-}
-
 // =============================================================================
 // Close Tests
 // =============================================================================
-
-func TestClose(t *testing.T) {
-	tree := NewTree()
-	err := tree.Close()
-	if err != nil {
-		t.Errorf("Close() = %v, want nil", err)
-	}
-}
 
 func TestClose_NilTree(t *testing.T) {
 	var tree *Tree
@@ -176,13 +65,15 @@ func TestStats(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
 
-	// Fresh tree stats
 	stats := tree.Stats()
-	if stats.PageSize != 4096 {
-		t.Errorf("PageSize = %d, want 4096", stats.PageSize)
+	if stats.PageSize <= 0 || stats.NumPages < 1 {
+		t.Fatalf("fresh tree has invalid page dimensions: %+v", stats)
 	}
 	if stats.NumLeafKeys != 1 {
 		t.Errorf("fresh tree NumLeafKeys = %d, want 1", stats.NumLeafKeys)
+	}
+	if stats.Bytes != stats.NumPages*stats.PageSize || stats.Allocated < stats.Bytes {
+		t.Errorf("fresh tree storage stats are inconsistent: %+v", stats)
 	}
 }
 
@@ -190,8 +81,9 @@ func TestStats_AfterInsertions(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
 
-	// Insert 10 keys
-	for i := uint64(1); i <= 10; i++ {
+	// Insert 10 keys.
+	const numKeys = 10
+	for i := uint64(1); i <= numKeys; i++ {
 		tree.Set(i, i*100)
 	}
 
@@ -217,8 +109,8 @@ func TestStats_AfterDeleteBelow(t *testing.T) {
 	tree.DeleteBelow(5)
 
 	statsAfter := tree.Stats()
-	if statsAfter.NumLeafKeys >= statsBefore.NumLeafKeys {
-		t.Errorf("NumLeafKeys should decrease after DeleteBelow")
+	if statsAfter.NumLeafKeys != 7 || statsAfter.NumLeafKeys >= statsBefore.NumLeafKeys {
+		t.Errorf("NumLeafKeys after DeleteBelow(5) = %d, want 7", statsAfter.NumLeafKeys)
 	}
 }
 
@@ -313,8 +205,8 @@ func TestSet_RootSplit(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
 
-	// Insert many keys to trigger root split (tree height increase)
-	numKeys := 1000
+	// Fill enough leaf nodes to split the root and create a second internal level.
+	const numKeys = 35_000
 	for i := 1; i <= numKeys; i++ {
 		tree.Set(uint64(i), uint64(i*10))
 	}
@@ -329,23 +221,6 @@ func TestSet_RootSplit(t *testing.T) {
 	stats := tree.Stats()
 	if stats.NumLeafKeys != numKeys+1 { // +1 for sentinel
 		t.Errorf("NumLeafKeys = %d, want %d", stats.NumLeafKeys, numKeys+1)
-	}
-}
-
-func TestSet_SequentialKeys(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	// Insert sequential keys
-	for i := uint64(1); i <= 100; i++ {
-		tree.Set(i, i*100)
-	}
-
-	// Verify all
-	for i := uint64(1); i <= 100; i++ {
-		if got := tree.Get(i); got != i*100 {
-			t.Errorf("Get(%d) = %d, want %d", i, got, i*100)
-		}
 	}
 }
 
@@ -429,29 +304,6 @@ func TestGet_EmptyTree(t *testing.T) {
 // Iterate Tests
 // =============================================================================
 
-func TestIterate(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	// Insert keys to create multiple nodes
-	for i := uint64(1); i <= 300; i++ {
-		tree.Set(i, i*10)
-	}
-
-	count := 0
-	tree.Iterate(func(n node) {
-		count++
-	})
-
-	if count == 0 {
-		t.Error("Iterate visited 0 nodes")
-	}
-	// Should visit at least root + some leaves
-	if count < 2 {
-		t.Errorf("Iterate visited %d nodes, expected more", count)
-	}
-}
-
 func TestIterate_EmptyTree(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
@@ -461,9 +313,8 @@ func TestIterate_EmptyTree(t *testing.T) {
 		count++
 	})
 
-	// Empty tree still has root node (may have internal + leaf nodes)
-	if count < 1 {
-		t.Errorf("Iterate on empty tree visited %d nodes, want >= 1", count)
+	if want := tree.Stats().NumPages; count != want {
+		t.Errorf("Iterate on an empty tree visited %d nodes, want %d allocated pages", count, want)
 	}
 }
 
@@ -471,7 +322,7 @@ func TestIterate_CountsNodes(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
 
-	for i := uint64(1); i <= 50; i++ {
+	for i := uint64(1); i <= 300; i++ {
 		tree.Set(i, i)
 	}
 
@@ -500,7 +351,8 @@ func TestIterateKV(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
 
-	for i := uint64(1); i <= 10; i++ {
+	const numKeys = 300
+	for i := uint64(1); i <= numKeys; i++ {
 		tree.Set(i, i*100)
 	}
 
@@ -510,12 +362,17 @@ func TestIterateKV(t *testing.T) {
 		return 0 // no update
 	})
 
-	// Should visit all 10 user keys
-	for i := uint64(1); i <= 10; i++ {
+	if len(visited) != numKeys {
+		t.Fatalf("IterateKV visited %d keys, want %d", len(visited), numKeys)
+	}
+	for i := uint64(1); i <= numKeys; i++ {
 		if v, ok := visited[i]; !ok {
 			t.Errorf("key %d not visited", i)
 		} else if v != i*100 {
 			t.Errorf("visited[%d] = %d, want %d", i, v, i*100)
+		}
+		if got := tree.Get(i); got != i*100 {
+			t.Errorf("IterateKV with zero updates changed key %d to %d", i, got)
 		}
 	}
 }
@@ -536,44 +393,6 @@ func TestIterateKV_Update(t *testing.T) {
 
 	if got := tree.Get(100); got != 2000 {
 		t.Errorf("after IterateKV update, Get(100) = %d, want 2000", got)
-	}
-}
-
-func TestIterateKV_NoUpdateOnZero(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	tree.Set(100, 1000)
-
-	// Return 0 = no update
-	tree.IterateKV(func(key, val uint64) uint64 {
-		return 0
-	})
-
-	if got := tree.Get(100); got != 1000 {
-		t.Errorf("after IterateKV with 0 return, Get(100) = %d, want 1000", got)
-	}
-}
-
-func TestIterateKV_CountKeys(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	numKeys := 50
-	for i := 1; i <= numKeys; i++ {
-		tree.Set(uint64(i), uint64(i*10))
-	}
-
-	count := 0
-	tree.IterateKV(func(key, val uint64) uint64 {
-		if val != 0 { // skip sentinel with value 0
-			count++
-		}
-		return 0
-	})
-
-	if count != numKeys {
-		t.Errorf("IterateKV counted %d keys, want %d", count, numKeys)
 	}
 }
 
@@ -627,8 +446,10 @@ func TestDeleteBelow_EmptyTree(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
 
-	// Should not panic on empty tree
 	tree.DeleteBelow(100)
+	if got := tree.Stats().NumLeafKeys; got != 1 {
+		t.Fatalf("NumLeafKeys after deleting from an empty tree = %d, want 1 sentinel", got)
+	}
 }
 
 func TestDeleteBelow_AllExpired(t *testing.T) {
@@ -647,6 +468,9 @@ func TestDeleteBelow_AllExpired(t *testing.T) {
 		if got := tree.Get(i); got != 0 {
 			t.Errorf("after DeleteBelow(999), Get(%d) = %d, want 0", i, got)
 		}
+	}
+	if got := tree.Stats().NumLeafKeys; got != 1 {
+		t.Fatalf("NumLeafKeys after deleting all user keys = %d, want 1 sentinel", got)
 	}
 }
 
@@ -667,23 +491,6 @@ func TestDeleteBelow_NoneExpired(t *testing.T) {
 	if statsAfter.NumLeafKeys != statsBefore.NumLeafKeys {
 		t.Errorf("DeleteBelow with none expired changed NumLeafKeys from %d to %d",
 			statsBefore.NumLeafKeys, statsAfter.NumLeafKeys)
-	}
-}
-
-func TestDeleteBelow_Sequence(t *testing.T) {
-	tree := NewTree()
-	defer tree.Close()
-
-	tree.Set(100, 50)  // will be deleted
-	tree.Set(200, 150) // will survive
-
-	tree.DeleteBelow(100)
-
-	if got := tree.Get(100); got != 0 {
-		t.Errorf("Get(100) after delete = %d, want 0", got)
-	}
-	if got := tree.Get(200); got != 150 {
-		t.Errorf("Get(200) after delete = %d, want 150", got)
 	}
 }
 
@@ -725,43 +532,34 @@ func TestDeleteBelowReusesReclaimedPagesAndPreservesSurvivors(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// Integration Tests
-// =============================================================================
-
-func TestIntegration_SetGetDelete(t *testing.T) {
+func TestDeleteBelowUsesValuesWhenPruningSubtrees(t *testing.T) {
 	tree := NewTree()
 	defer tree.Close()
 
-	// Set multiple keys with varying timestamps
-	for i := uint64(1); i <= 100; i++ {
-		tree.Set(i, i*10) // value = i*10
+	for key := uint64(1); key <= 600; key++ {
+		tree.Set(key, 10_000+key)
+	}
+	if got := tree.Stats().NumPages; got <= 1 {
+		t.Fatalf("insertions created %d pages, want a multi-level tree", got)
 	}
 
-	// Verify all exist
-	for i := uint64(1); i <= 100; i++ {
-		if got := tree.Get(i); got != i*10 {
-			t.Fatalf("before delete, Get(%d) = %d, want %d", i, got, i*10)
+	const threshold = uint64(10_300)
+	tree.DeleteBelow(threshold)
+
+	for key := uint64(1); key <= 600; key++ {
+		want := uint64(0)
+		if value := 10_000 + key; value >= threshold {
+			want = value
 		}
-	}
-
-	// Delete entries with value < 500 (keys 1-49)
-	tree.DeleteBelow(500)
-
-	// Keys 1-49 should be gone
-	for i := uint64(1); i < 50; i++ {
-		if got := tree.Get(i); got != 0 {
-			t.Errorf("after delete, Get(%d) = %d, want 0", i, got)
-		}
-	}
-
-	// Keys 50-100 should remain
-	for i := uint64(50); i <= 100; i++ {
-		if got := tree.Get(i); got != i*10 {
-			t.Errorf("after delete, Get(%d) = %d, want %d", i, got, i*10)
+		if got := tree.Get(key); got != want {
+			t.Fatalf("Get(%d) after DeleteBelow(%d) = %d, want %d", key, threshold, got, want)
 		}
 	}
 }
+
+// =============================================================================
+// Integration Tests
+// =============================================================================
 
 func TestIntegration_ResetAndReuse(t *testing.T) {
 	tree := NewTree()

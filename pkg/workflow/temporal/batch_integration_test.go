@@ -40,14 +40,14 @@ func TestTemporalBatchIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := fixture.NewStore(postgres, "temporal-test-authority")
-	server := containers.StartTemporal(t)
+	server := containers.TemporalForTest(t)
 	commonLogger := logger.Wrap(zap.NewNop())
 	temporalConfig := settings.Temporal{Address: server.Address(), Namespace: "default", DialTimeoutSeconds: 30}
 	temporalClient, err := Dial(ctx, commonLogger, temporalConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(temporalClient.Close)
+	t.Cleanup(func() { shutdownTemporalClient(t, temporalClient) })
 
 	definition := batch.Definition{Key: "test-job", InputFingerprint: "source-v1", CursorSchema: "cursor-v1", Boundary: []byte("fixed-cutoff")}
 	workflowID := "batch-recovery-" + fmt.Sprint(time.Now().UnixNano())

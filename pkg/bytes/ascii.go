@@ -15,3 +15,19 @@ func IsLetter(c byte) bool {
 func IsAlnum(c byte) bool {
 	return IsDigit(c) || IsLetter(c)
 }
+
+// IsASCIINameByte reports whether c is an ASCII letter, digit, or one
+// of '.', '_', and '-'.
+func IsASCIINameByte(c byte) bool {
+	return IsAlnum(c) || c == '.' || c == '_' || c == '-'
+}
+
+// IsASCIILowerNameByte reports whether c is a lowercase ASCII name byte.
+func IsASCIILowerNameByte(c byte) bool {
+	return IsASCIINameByte(c) && !(c >= 'A' && c <= 'Z')
+}
+
+// IsASCIIIdentifierByte reports whether c is an ASCII name byte or ':'.
+func IsASCIIIdentifierByte(c byte) bool {
+	return IsASCIINameByte(c) || c == ':'
+}

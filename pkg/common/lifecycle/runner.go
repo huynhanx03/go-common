@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 
+	commonbytes "github.com/huynhanx03/go-common/pkg/bytes"
 	"github.com/huynhanx03/go-common/pkg/logger"
 )
 
@@ -26,6 +27,7 @@ const (
 type registration struct {
 	name      string
 	component Component
+	cleanup   Cleanup
 	options   ComponentOptions
 }
 
@@ -34,8 +36,10 @@ type runResult struct {
 	err          error
 }
 
-// Runner owns component registration, cancellation, and bounded reverse-order
-// shutdown. It is safe for concurrent Run and Shutdown calls.
+// Runner owns component and cleanup registration, cancellation, and bounded
+// shutdown. It drains components before releasing resources. It is safe for
+// concurrent Run and Shutdown calls. The caller owns the logger and must keep
+// it open until shutdown returns.
 type Runner struct {
 	logger        *logger.Logger
 	mu            sync.Mutex
@@ -43,6 +47,9 @@ type Runner struct {
 	state         runnerState
 	registrations []registration
 	runCancel     context.CancelFunc
+	runDone       chan struct{}
+	runActive     map[string]struct{}
+	runRemaining  int
 	shutdownDone  chan struct{}
 	shutdownErr   error
 }
@@ -55,8 +62,8 @@ func New(log *logger.Logger, options Options) (*Runner, error) {
 	options = options.withDefaults()
 	if options.ShutdownTimeout <= 0 ||
 		options.ShutdownTimeout > maximumShutdownTimeout ||
-		options.MaxComponents <= 0 ||
-		options.MaxComponents > maximumComponents {
+		options.MaxRegistrations <= 0 ||
+		options.MaxRegistrations > maximumRegistrations {
 		return nil, ErrInvalidOptions
 	}
 	return &Runner{
@@ -67,45 +74,61 @@ func New(log *logger.Logger, options Options) (*Runner, error) {
 	}, nil
 }
 
-// Add registers a component. Registration is only allowed before Run or
-// Shutdown starts.
+// Add registers a runnable component. Registration is only allowed before Run
+// or Shutdown starts.
 func (runner *Runner) Add(component Component, options ComponentOptions) error {
 	if runner == nil {
 		return ErrInvalidState
 	}
 	if isNilComponent(component) {
-		return ErrInvalidComponent
+		return ErrInvalidRegistration
 	}
 	if options.ShutdownTimeout < 0 || options.ShutdownTimeout > maximumShutdownTimeout {
 		return ErrInvalidOptions
 	}
 
 	name, err := safeComponentName(component)
-	if err != nil || !validComponentName(name) {
-		return errors.Join(ErrInvalidComponent, err)
+	if err != nil || !validRegistrationName(name) {
+		return errors.Join(ErrInvalidRegistration, err)
 	}
+	if options.ShutdownTimeout == 0 {
+		options.ShutdownTimeout = runner.options.ShutdownTimeout
+	}
+	return runner.add(registration{
+		name:      name,
+		component: component,
+		options:   options,
+	})
+}
 
+// AddCleanup registers resource cleanup that does not need a Run loop. Cleanup
+// callbacks run after all components have shut down and drained, in reverse
+// registration order, with a bounded context.
+func (runner *Runner) AddCleanup(name string, cleanup Cleanup) error {
+	if runner == nil {
+		return ErrInvalidState
+	}
+	if cleanup == nil || !validRegistrationName(name) {
+		return ErrInvalidRegistration
+	}
+	return runner.add(registration{name: name, cleanup: cleanup})
+}
+
+func (runner *Runner) add(item registration) error {
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
 	if runner.state != stateNew {
 		return ErrInvalidState
 	}
-	if len(runner.registrations) >= runner.options.MaxComponents {
-		return fmt.Errorf("%w: maximum %d", ErrInvalidOptions, runner.options.MaxComponents)
+	if len(runner.registrations) >= runner.options.MaxRegistrations {
+		return fmt.Errorf("%w: maximum %d registrations", ErrInvalidOptions, runner.options.MaxRegistrations)
 	}
 	for _, existing := range runner.registrations {
-		if existing.name == name {
-			return fmt.Errorf("%w: %s", ErrDuplicateComponent, name)
+		if existing.name == item.name {
+			return fmt.Errorf("%w: %s", ErrDuplicateRegistration, item.name)
 		}
 	}
-	if options.ShutdownTimeout == 0 {
-		options.ShutdownTimeout = runner.options.ShutdownTimeout
-	}
-	runner.registrations = append(runner.registrations, registration{
-		name:      name,
-		component: component,
-		options:   options,
-	})
+	runner.registrations = append(runner.registrations, item)
 	return nil
 }
 
@@ -117,50 +140,67 @@ func (runner *Runner) Run(ctx context.Context) error {
 		return ErrInvalidState
 	}
 	ctx = nonNilContext(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 
 	runner.mu.Lock()
 	if runner.state != stateNew {
 		runner.mu.Unlock()
 		return ErrInvalidState
 	}
+	if err := ctx.Err(); err != nil {
+		runner.state = stateStopping
+		registrations := append([]registration(nil), runner.registrations...)
+		runner.mu.Unlock()
+		cleanupContext, cleanupCancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			runner.options.ShutdownTimeout,
+		)
+		defer cleanupCancel()
+		return errors.Join(err, runner.completeShutdown(cleanupContext, registrations))
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	runner.runCancel = cancel
 	runner.state = stateRunning
 	registrations := append([]registration(nil), runner.registrations...)
+	components := runnableComponents(registrations)
+	runner.runDone = make(chan struct{})
+	runner.runActive = make(map[string]struct{}, len(components))
+	runner.runRemaining = len(components)
+	for _, item := range components {
+		runner.runActive[item.name] = struct{}{}
+	}
+	if runner.runRemaining == 0 {
+		close(runner.runDone)
+	}
 	runner.mu.Unlock()
 	runLogContext := logger.WithFields(
 		runCtx,
-		logger.String("component_count", strconv.Itoa(len(registrations))),
+		logger.String("component_count", strconv.Itoa(len(components))),
 	)
 	runner.logger.Info(runLogContext, "lifecycle runner started")
 
-	results := make(chan runResult, len(registrations))
-	active := make(map[string]struct{}, len(registrations))
-	for _, item := range registrations {
+	results := make(chan runResult, len(components))
+	for _, item := range components {
 		item := item
-		active[item.name] = struct{}{}
 		go func() {
-			componentContext := logger.WithFields(
+			entryContext := logger.WithFields(
 				runCtx,
-				logger.String("component_name", item.name),
+				logger.String("lifecycle_name", item.name),
 				logger.String("required", strconv.FormatBool(item.options.Required)),
 			)
-			runner.logger.Debug(componentContext, "lifecycle component starting")
+			runner.logger.Debug(entryContext, "lifecycle component starting")
 			err := safeRun(item, runCtx)
-			switch {
-			case runCtx.Err() != nil:
-				runner.logger.Info(componentContext, "lifecycle component stopped")
-			case err != nil && item.options.Required:
-				runner.logger.Error(componentContext, "lifecycle required component stopped unexpectedly")
-			case err != nil:
-				runner.logger.Warn(componentContext, "lifecycle optional component stopped")
-			default:
-				runner.logger.Info(componentContext, "lifecycle component stopped")
+			if runCtx.Err() == nil {
+				switch {
+				case err != nil && item.options.Required:
+					runner.logger.Error(entryContext, "lifecycle required component stopped unexpectedly")
+				case err != nil:
+					runner.logger.Warn(entryContext, "lifecycle optional component stopped")
+				default:
+					runner.logger.Info(entryContext, "lifecycle component stopped")
+				}
 			}
 			results <- runResult{registration: item, err: err}
+			runner.completeRun(item.name)
 		}()
 	}
 
@@ -172,15 +212,14 @@ waitForStop:
 		case <-runCtx.Done():
 			break waitForStop
 		case result := <-results:
-			delete(active, result.registration.name)
 			if runCtx.Err() != nil || !result.registration.options.Required {
 				continue
 			}
 			if result.err == nil {
 				result.err = ErrUnexpectedExit
 			}
-			primary = &ComponentError{
-				Component: result.registration.name,
+			primary = &RegistrationError{
+				Name:      result.registration.name,
 				Operation: "run",
 				Err:       result.err,
 			}
@@ -199,13 +238,13 @@ waitForStop:
 	)
 	defer cleanupCancel()
 	shutdownErr := runner.Shutdown(cleanupContext)
-	drainErr := waitForRunDrain(cleanupContext, results, active, registrations)
 	runner.logger.Info(runLogContext, "lifecycle runner stopped")
-	return errors.Join(primary, shutdownErr, drainErr)
+	return errors.Join(primary, shutdownErr)
 }
 
-// Shutdown cancels component Run contexts and invokes Shutdown once in reverse
-// registration order. Concurrent and repeated callers share the same result.
+// Shutdown cancels component Run contexts, shuts components down in reverse
+// registration order, waits for them to drain, then cleans up resources in
+// reverse registration order. Concurrent and repeated callers share the result.
 func (runner *Runner) Shutdown(ctx context.Context) error {
 	if runner == nil {
 		return ErrInvalidState
@@ -242,8 +281,11 @@ func (runner *Runner) Shutdown(ctx context.Context) error {
 	registrations := append([]registration(nil), runner.registrations...)
 	runner.mu.Unlock()
 
-	shutdownErr := runner.shutdown(ctx, registrations)
+	return runner.completeShutdown(ctx, registrations)
+}
 
+func (runner *Runner) completeShutdown(ctx context.Context, registrations []registration) error {
+	shutdownErr := runner.shutdown(ctx, registrations)
 	runner.mu.Lock()
 	runner.shutdownErr = shutdownErr
 	runner.state = stateStopped
@@ -257,31 +299,79 @@ func (runner *Runner) shutdown(ctx context.Context, registrations []registration
 	defer cancel()
 
 	var failures []error
+	type shutdownCall struct {
+		name string
+		done <-chan struct{}
+	}
+	calls := make([]shutdownCall, 0, len(registrations))
+	components := runnableComponents(registrations)
 	for index := len(registrations) - 1; index >= 0; index-- {
 		item := registrations[index]
-		if err := totalCtx.Err(); err != nil {
-			failures = append(failures, err)
-			break
+		if item.component == nil {
+			continue
 		}
 
 		componentCtx, componentCancel := context.WithTimeout(totalCtx, item.options.ShutdownTimeout)
-		componentCtx = logger.WithFields(
-			componentCtx,
-			logger.String("component_name", item.name),
-		)
-		runner.logger.Debug(componentCtx, "lifecycle component shutdown starting")
-		err := boundedShutdown(componentCtx, item)
+		entryContext := logger.WithFields(componentCtx, logger.String("lifecycle_name", item.name))
+		runner.logger.Debug(entryContext, "lifecycle component shutdown starting")
+		done, err := boundedShutdown(componentCtx, item)
 		componentCancel()
+		calls = append(calls, shutdownCall{name: item.name, done: done})
 		if err != nil {
-			runner.logger.Error(componentCtx, "lifecycle component shutdown failed")
-			failures = append(failures, &ComponentError{
-				Component: item.name,
+			runner.logger.Error(entryContext, "lifecycle component shutdown failed")
+			failures = append(failures, &RegistrationError{
+				Name:      item.name,
 				Operation: "shutdown",
 				Err:       err,
 			})
 			continue
 		}
-		runner.logger.Info(componentCtx, "lifecycle component shutdown complete")
+		runner.logger.Info(entryContext, "lifecycle component shutdown complete")
+	}
+
+	for _, call := range calls {
+		if err := waitForCompletion(totalCtx, call.done); err != nil {
+			failures = append(failures, &RegistrationError{
+				Name:      call.name,
+				Operation: "shutdown drain",
+				Err:       err,
+			})
+		}
+	}
+	if err := runner.waitForRuns(totalCtx, components); err != nil {
+		failures = append(failures, err)
+	}
+	if len(failures) != 0 {
+		runner.logger.Warn(totalCtx, "lifecycle resource cleanup skipped after component shutdown failure")
+		return errors.Join(failures...)
+	}
+
+	for index := len(registrations) - 1; index >= 0; index-- {
+		item := registrations[index]
+		if item.cleanup == nil {
+			continue
+		}
+		if err := totalCtx.Err(); err != nil {
+			failures = append(failures, &RegistrationError{
+				Name:      item.name,
+				Operation: "cleanup",
+				Err:       err,
+			})
+			break
+		}
+		entryContext := logger.WithFields(totalCtx, logger.String("lifecycle_name", item.name))
+		runner.logger.Debug(entryContext, "lifecycle cleanup starting")
+		err := boundedCleanup(totalCtx, item)
+		if err != nil {
+			runner.logger.Error(entryContext, "lifecycle cleanup failed")
+			failures = append(failures, &RegistrationError{
+				Name:      item.name,
+				Operation: "cleanup",
+				Err:       err,
+			})
+			continue
+		}
+		runner.logger.Info(entryContext, "lifecycle cleanup complete")
 	}
 	return errors.Join(failures...)
 }
@@ -295,10 +385,30 @@ func safeRun(item registration, ctx context.Context) (err error) {
 	return item.component.Run(ctx)
 }
 
-func boundedShutdown(ctx context.Context, item registration) error {
+func boundedShutdown(ctx context.Context, item registration) (<-chan struct{}, error) {
+	result := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result <- safeShutdown(item, ctx)
+	}()
+	select {
+	case err := <-result:
+		return done, err
+	case <-ctx.Done():
+		select {
+		case err := <-result:
+			return done, err
+		default:
+			return done, ctx.Err()
+		}
+	}
+}
+
+func boundedCleanup(ctx context.Context, item registration) error {
 	result := make(chan error, 1)
 	go func() {
-		result <- safeShutdown(item, ctx)
+		result <- safeCleanup(item, ctx)
 	}()
 	select {
 	case err := <-result:
@@ -317,6 +427,76 @@ func safeShutdown(item registration, ctx context.Context) (err error) {
 	return item.component.Shutdown(ctx)
 }
 
+func safeCleanup(item registration, ctx context.Context) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicError(recovered)
+		}
+	}()
+	return item.cleanup(ctx)
+}
+
+func (runner *Runner) completeRun(name string) {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	delete(runner.runActive, name)
+	runner.runRemaining--
+	if runner.runRemaining == 0 {
+		close(runner.runDone)
+	}
+}
+
+func (runner *Runner) waitForRuns(ctx context.Context, registrations []registration) error {
+	runner.mu.Lock()
+	done := runner.runDone
+	runner.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		select {
+		case <-done:
+			return nil
+		default:
+			runner.mu.Lock()
+			active := make(map[string]struct{}, len(runner.runActive))
+			for name := range runner.runActive {
+				active[name] = struct{}{}
+			}
+			runner.mu.Unlock()
+			return runDrainError(registrations, active, ctx.Err())
+		}
+	}
+}
+
+func waitForCompletion(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		select {
+		case <-done:
+			return nil
+		default:
+			return ctx.Err()
+		}
+	}
+}
+
 func safeComponentName(component Component) (name string, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -331,33 +511,7 @@ func panicError(value any) error {
 	if len(stack) > maxPanicStackBytes {
 		stack = stack[:maxPanicStackBytes]
 	}
-	return fmt.Errorf("%w: panic_type=%T\n%s", ErrComponentPanic, value, stack)
-}
-
-func waitForRunDrain(
-	ctx context.Context,
-	results <-chan runResult,
-	active map[string]struct{},
-	registrations []registration,
-) error {
-	for len(active) > 0 {
-		select {
-		case result := <-results:
-			delete(active, result.registration.name)
-		case <-ctx.Done():
-			// Prefer results that were already published at the deadline over
-			// reporting those components as undrained.
-			for {
-				select {
-				case result := <-results:
-					delete(active, result.registration.name)
-				default:
-					return runDrainError(registrations, active, ctx.Err())
-				}
-			}
-		}
-	}
-	return nil
+	return fmt.Errorf("%w: panic_type=%T\n%s", ErrLifecyclePanic, value, stack)
 }
 
 func runDrainError(registrations []registration, active map[string]struct{}, cause error) error {
@@ -366,8 +520,8 @@ func runDrainError(registrations []registration, active map[string]struct{}, cau
 		if _, exists := active[item.name]; !exists {
 			continue
 		}
-		failures = append(failures, &ComponentError{
-			Component: item.name,
+		failures = append(failures, &RegistrationError{
+			Name:      item.name,
 			Operation: "drain",
 			Err:       cause,
 		})
@@ -375,21 +529,26 @@ func runDrainError(registrations []registration, active map[string]struct{}, cau
 	return errors.Join(failures...)
 }
 
-func validComponentName(name string) bool {
-	if len(name) == 0 || len(name) > maxComponentNameBytes {
+func validRegistrationName(name string) bool {
+	if len(name) == 0 || len(name) > maxRegistrationNameBytes {
 		return false
 	}
 	for index := 0; index < len(name); index++ {
-		char := name[index]
-		if (char >= 'a' && char <= 'z') ||
-			(char >= 'A' && char <= 'Z') ||
-			(char >= '0' && char <= '9') ||
-			char == '_' || char == '.' || char == ':' || char == '-' {
-			continue
+		if !commonbytes.IsASCIIIdentifierByte(name[index]) {
+			return false
 		}
-		return false
 	}
 	return true
+}
+
+func runnableComponents(registrations []registration) []registration {
+	components := make([]registration, 0, len(registrations))
+	for _, item := range registrations {
+		if item.component != nil {
+			components = append(components, item)
+		}
+	}
+	return components
 }
 
 func isNilComponent(component Component) bool {

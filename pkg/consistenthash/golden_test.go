@@ -21,7 +21,7 @@ func TestAlgorithmV1Golden(t *testing.T) {
 		key  string
 		want string
 	}{
-		{"tenant-1", "worker-c"}, {"tenant-2", "worker-b"}, {"tenant-3", "worker-b"}, {"forge/partition/42", "worker-b"},
+		{"tenant-1", "worker-c"}, {"tenant-2", "worker-b"}, {"tenant-3", "worker-b"}, {"stream/partition/42", "worker-a"},
 	} {
 		got, ok := r.Lookup([]byte(vector.key))
 		if !ok {

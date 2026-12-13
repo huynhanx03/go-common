@@ -22,17 +22,6 @@ func TestSum128IsDeterministic(t *testing.T) {
 	}
 }
 
-func TestSupportedKeysUseDeterministicCanonicalEncodings(t *testing.T) {
-	t.Parallel()
-
-	if Sum128([]byte("key")) != Sum128([]byte("key")) {
-		t.Fatal("byte hash is not deterministic")
-	}
-	if Sum128(int64(-1)) != Sum128(int64(-1)) {
-		t.Fatal("numeric hash is not deterministic")
-	}
-}
-
 func TestHashUsesCanonicalBytesAcrossSupportedRepresentations(t *testing.T) {
 	if got := Sum64(""); got != 0xef46db3751d8e999 {
 		t.Fatalf("empty xxhash64 = %016x, want known xxhash vector", got)
